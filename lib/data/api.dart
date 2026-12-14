@@ -419,6 +419,9 @@ class Api {
       headers: {
         'User-Agent': webUa,
         'Referer': 'https://m.weibo.cn/',
+        // 不补这行时 Dio 会把 Map 按 JSON 发出（ImplyContentTypeInterceptor），
+        // 微博这个接口对 JSON 请求回 200 空包，解析不到 sub 就报「领取访客身份失败」。
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
       },
     );
     final text = response.data?.toString() ?? '';
