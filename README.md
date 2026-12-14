@@ -161,7 +161,8 @@ python tool/make_site_images.py      # docs/screenshots/*.png → docs/assets/*.
 
 ## 应用图标
 
-图标是 IconKitchen 导出的一套：深绿底 + 白色回环箭头 + 底部青色条带 + HOBO 字样。
+1.19.3 起图标升级为**扁平化设计**：纯红底 + 白色眼形标志 + 右上两道浅粉信号弧
+（旧版是粉橙渐变背景 + 玻璃质感）；Android 单色图标与通知图标也同步换成这套扁平造型。
 方图 `assets/icon/hobo_icon.png`，`tool/make_icons.py` 从它生成 Android 各密度的两套位图：
 
 | 形状 | 资源 | 桌面入口 |
