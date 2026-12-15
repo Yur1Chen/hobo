@@ -236,6 +236,7 @@ class StatusList extends StatefulWidget {
     required this.controller,
     this.scrollController,
     this.onScroll,
+    this.onScrollRelease,
     this.leading = const [],
     this.headerSliver,
     this.header,
@@ -261,8 +262,12 @@ class StatusList extends StatefulWidget {
   /// 外层注入的滚动控制器（保存 / 恢复位置、刷新后回顶）；不传则内部自建。
   final ScrollController? scrollController;
 
-  /// 每次滚动回报 `(delta, atTop)`：delta > 0 是往下翻。
-  final void Function(double delta, bool atTop)? onScroll;
+  /// 每次滚动回报 `(delta, atTop, dragging)`：delta > 0 是往下翻，
+  /// dragging 表示这一下是不是手指直接拖动（惯性滚动为 false）。
+  final void Function(double delta, bool atTop, bool dragging)? onScroll;
+
+  /// 手指拖动结束（松手或开始惯性滚动）时回调，用于底栏吸附。
+  final VoidCallback? onScrollRelease;
   final List<Widget> leading;
 
   /// 钉在列表顶部的 sliver（个人页的折叠头）。给了它就用 CustomScrollView，
@@ -304,6 +309,7 @@ class _StatusListState extends State<StatusList> {
   ScrollController? _ownedScroll;
   double _lastPixels = 0;
   bool _loadMoreQueued = false;
+  bool _dragging = false;
 
   ScrollController get _scroll => widget.scrollController ?? (_ownedScroll ??= ScrollController());
 
@@ -349,15 +355,28 @@ class _StatusListState extends State<StatusList> {
 
   bool _onScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
-    if (notification is ScrollUpdateNotification) {
+    if (notification is ScrollStartNotification) {
+      if (notification.dragDetails != null) _dragging = true;
+    } else if (notification is ScrollUpdateNotification) {
+      if (notification.dragDetails != null) {
+        _dragging = true;
+      } else if (_dragging) {
+        _dragging = false;
+        widget.onScrollRelease?.call();
+      }
       final pixels = notification.metrics.pixels;
       final delta = pixels - _lastPixels;
       _lastPixels = pixels;
+      final dragging = notification.dragDetails != null;
       if (delta.abs() > 0.5) {
-        widget.onScroll?.call(delta, pixels <= 8);
+        widget.onScroll?.call(delta, pixels <= 8, dragging);
       }
     } else if (notification is ScrollEndNotification) {
-      widget.onScroll?.call(0, notification.metrics.pixels <= 8);
+      if (_dragging) {
+        _dragging = false;
+        widget.onScrollRelease?.call();
+      }
+      widget.onScroll?.call(0, notification.metrics.pixels <= 8, false);
     }
     final controller = widget.controller;
     if (notification.metrics.extentAfter < 600 &&

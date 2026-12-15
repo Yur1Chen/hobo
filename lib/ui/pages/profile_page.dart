@@ -72,6 +72,7 @@ class _ProfilePageState extends State<ProfilePage>
 
   double _lastPixels = 0;
   double _scrollAccum = 0;
+  bool _dragging = false;
   bool _loadQueued = false;
   bool _fillQueued = false;
   bool _restoringScroll = false;
@@ -92,7 +93,7 @@ class _ProfilePageState extends State<ProfilePage>
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_isTab) context.read<ChromeController>().setHidden(false);
+      if (_isTab) context.read<ChromeController>().showChrome();
       _load();
     });
   }
@@ -109,16 +110,33 @@ class _ProfilePageState extends State<ProfilePage>
   }
 
   void _setHidden(bool value) {
+    if (_isTab || _localHidden == value) return;
+    setState(() => _localHidden = value);
+  }
+
+  /// 切 Tab / 刷新等显式复位：主格一起复位外壳顶栏和底栏，push 进来的主页只管自己。
+  void _showChrome() {
     if (_isTab) {
-      context.read<ChromeController>().setHidden(value);
-    } else if (_localHidden != value) {
-      setState(() => _localHidden = value);
+      context.read<ChromeController>().showChrome();
+    } else if (_localHidden) {
+      setState(() => _localHidden = false);
     }
   }
 
-  /// 和首页一样：连续同向滑动累计超过阈值再藏/露底栏，避免手指微抖反复切态。
-  void _handleScroll(double delta, bool atTop) {
+  /// 主格（「我」）和首页一样走顶栏 / 底栏跟手进度；push 进来的主页仍按阈值二值藏顶栏。
+  /// 惯性滚动阶段（dragging=false）不再拖动，交给吸附动画收尾。
+  void _handleScroll(double delta, bool atTop, bool dragging) {
     if (_restoringScroll) return;
+    if (_isTab) {
+      final chrome = context.read<ChromeController>();
+      if (atTop) {
+        chrome.showChrome();
+        return;
+      }
+      if (delta == 0) return;
+      if (dragging) chrome.dragReveal(delta);
+      return;
+    }
     if (atTop) {
       _scrollAccum = 0;
       _setHidden(false);
@@ -140,6 +158,11 @@ class _ProfilePageState extends State<ProfilePage>
       _scrollAccum = 0;
       _setHidden(false);
     }
+  }
+
+  void _handleScrollRelease() {
+    if (!_isTab || _restoringScroll) return;
+    context.read<ChromeController>().releaseReveal();
   }
 
   // ---- 数据 ----
@@ -231,7 +254,7 @@ class _ProfilePageState extends State<ProfilePage>
 
   /// 下拉刷新：资料和当前栏目一起换新。
   Future<void> _refresh() async {
-    _setHidden(false);
+    _showChrome();
     final repo = context.read<Repo>();
     final tasks = <Future<void>>[];
     if (_uid.isNotEmpty) {
@@ -332,7 +355,7 @@ class _ProfilePageState extends State<ProfilePage>
       );
     }
     _ensureTab(tab);
-    _setHidden(false);
+    _showChrome();
     if (wasPinned) {
       final target = _tabOffsets[tab] ?? pinnedOffset;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -432,15 +455,28 @@ class _ProfilePageState extends State<ProfilePage>
 
   bool _onScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
-    if (notification is ScrollUpdateNotification) {
+    if (notification is ScrollStartNotification) {
+      if (notification.dragDetails != null) _dragging = true;
+    } else if (notification is ScrollUpdateNotification) {
+      if (notification.dragDetails != null) {
+        _dragging = true;
+      } else if (_dragging) {
+        _dragging = false;
+        _handleScrollRelease();
+      }
       final pixels = notification.metrics.pixels;
       final delta = pixels - _lastPixels;
       _lastPixels = pixels;
+      final dragging = notification.dragDetails != null;
       if (delta.abs() > 0.5) {
-        _handleScroll(delta, pixels <= 8);
+        _handleScroll(delta, pixels <= 8, dragging);
       }
     } else if (notification is ScrollEndNotification) {
-      _handleScroll(0, notification.metrics.pixels <= 8);
+      if (_dragging) {
+        _dragging = false;
+        _handleScrollRelease();
+      }
+      _handleScroll(0, notification.metrics.pixels <= 8, false);
     }
     if (notification.metrics.extentAfter < 600) {
       _scheduleLoadMore();
@@ -537,9 +573,7 @@ class _ProfilePageState extends State<ProfilePage>
   Widget build(BuildContext context) {
     final user = _user;
     if (_loading || user == null) {
-      final hidden = _isTab
-          ? context.select<ChromeController, bool>((c) => c.hidden)
-          : _localHidden;
+      final hidden = !_isTab && _localHidden;
       return HoboPage(
         title: user?.name ?? '主页',
         leading: widget.showBack ? const HoboBackButton() : null,

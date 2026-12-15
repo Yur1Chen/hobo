@@ -49,10 +49,29 @@ abstract final class HoboGlyphs {
     ),
   ]);
 
+  /// 转发：两段闭合回流箭头。用单线折线而不是实心轮廓，描边粗细和
+  /// 评论、点赞的轮廓图标一致。
   static const repost = Glyph([
-    GlyphPath(
-      'M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z',
-    ),
+    GlyphPolyline([
+      GlyphVertex(5, 14.5),
+      GlyphVertex(5, 7, 2.5),
+      GlyphVertex(17, 7),
+    ], role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(14.5, 4.5),
+      GlyphVertex(17, 7),
+      GlyphVertex(14.5, 9.5),
+    ], role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(19, 9.5),
+      GlyphVertex(19, 17, 2.5),
+      GlyphVertex(7, 17),
+    ], role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(9.5, 14.5),
+      GlyphVertex(7, 17),
+      GlyphVertex(9.5, 19.5),
+    ], role: GlyphRole.line),
   ]);
 
   static const bookmark = Glyph([
@@ -130,10 +149,14 @@ abstract final class HoboGlyphs {
     ),
   ]);
 
+  /// 刷新：单线圆弧 + 右上箭头，和发现页其他线性图标同一套描边。
   static const refresh = Glyph([
-    GlyphPath(
-      'M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z',
-    ),
+    GlyphArc(12, 12, 6.8, -0.15, 4.85, role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(8.35, 8.25),
+      GlyphVertex(12.32, 5.2),
+      GlyphVertex(8.28, 2.25),
+    ], role: GlyphRole.line),
   ]);
 
   static const send = Glyph([
@@ -233,6 +256,11 @@ abstract final class HoboGlyphs {
 
   static const list = Glyph([
     GlyphPath('M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z'),
+  ]);
+
+  /// 侧边栏入口：三横线。
+  static const menu = Glyph([
+    GlyphPath('M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z'),
   ]);
 
   /// 网格视图：和「列表」切换卡片布局。

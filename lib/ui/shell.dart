@@ -16,6 +16,7 @@ import 'pages/messages_page.dart';
 import 'pages/profile_page.dart';
 import 'pages/search_page.dart';
 import 'routes.dart';
+import 'widgets/chrome_reveal.dart';
 import 'widgets/common.dart';
 import 'widgets/glyphs.dart';
 import 'widgets/remote_image.dart';
@@ -109,7 +110,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
 
   void _onDockSelected(int index) {
     // 换页时顶栏底栏都回来，不然藏在底部就没法再切回去。
-    context.read<ChromeController>().setHidden(false);
+    context.read<ChromeController>().showChrome();
     setState(() => _index = index);
   }
 
@@ -137,7 +138,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
 
   void _refreshHome() {
     final chrome = context.read<ChromeController>();
-    chrome.setHidden(false);
+    chrome.showChrome();
     if (_index != 0) setState(() => _index = 0);
     chrome.requestHomeRefresh();
   }
@@ -170,7 +171,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     if (account.uid == current) return;
     await repo.switchAccount(account);
     if (!mounted) return;
-    context.read<ChromeController>().setHidden(false);
+    context.read<ChromeController>().showChrome();
     showHoboToast(
       context,
       '已切换到 ${account.name.isEmpty ? account.uid : account.name}',
@@ -290,19 +291,13 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
               blurEffects && dockGlassStyle == DockGlassPreset.crystal,
           glassStyle: glassStyle,
           // 滚动隐藏只对底栏有意义：侧栏收起来等于把导航收没了。
-          dockWrapper: (context, dock) => Selector<ChromeController, bool>(
-            selector: (_, chrome) => chrome.hidden,
+          dockWrapper: (context, dock) => HoboChromeReveal(
+            chrome: context.read<ChromeController>(),
+            hiddenOffset: const Offset(0, 1),
+            fade: true,
+            hiddenScale: 0.92,
+            scaleAlignment: Alignment.bottomCenter,
             child: dock,
-            builder: (_, hidden, child) => AnimatedSlide(
-              offset: hidden ? const Offset(0, 1) : Offset.zero,
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
-              child: AnimatedLiquidGlassFade(
-                opacity: hidden ? 0 : 1,
-                duration: const Duration(milliseconds: 160),
-                child: child,
-              ),
-            ),
           ),
         ),
       ),

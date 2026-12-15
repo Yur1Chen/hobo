@@ -246,10 +246,10 @@ void main() {
   group('导航命中几何', () {
     const phone = Size(412, 915);
 
-    test('底栏宽度按格数算，四格才是 360', () {
-      expect(dockBarWidthFor(phone.width, 4), 360);
+    test('底栏宽度按格数算，四格及以上铺满、两侧各留 16', () {
+      expect(dockBarWidthFor(phone.width, 4), phone.width - 32);
       expect(dockBarWidthFor(phone.width, 3), 274);
-      expect(dockBarWidthFor(phone.width, 5), phone.width - 42);
+      expect(dockBarWidthFor(phone.width, 5), phone.width - 32);
     });
 
     test('每一格的落点与越界空白', () {

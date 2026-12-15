@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -11,15 +10,14 @@ import '../../data/settings.dart';
 import '../../data/store.dart';
 import '../chrome.dart';
 import '../routes.dart';
-import '../widgets/capsule.dart';
+import '../widgets/chrome_reveal.dart';
 import '../widgets/common.dart';
+import '../widgets/feed_header.dart';
 import '../widgets/feed_list.dart';
-import '../widgets/glyphs.dart';
 import '../widgets/pager.dart';
-import '../widgets/press_scale.dart';
 import '../widgets/scroll_anchor.dart';
 
-/// 首页：一条按栏目切换的微博流。顶栏胶囊与信息流共用一条弹簧，左右滑也能翻。
+/// 首页：一条按栏目切换的微博流。顶栏当前栏目下拉与信息流共用一条弹簧，左右滑也能翻。
 class FeedPage extends StatefulWidget {
   const FeedPage({super.key});
 
@@ -29,9 +27,6 @@ class FeedPage extends StatefulWidget {
 
 class _FeedPageState extends State<FeedPage>
     with WidgetsBindingObserver, TickerProviderStateMixin {
-  static const double _toolbarHeight = 56;
-  static const double _tabsHeight = 46;
-
   final Map<String, FeedController> _controllers = {};
   final Map<String, ScrollController> _scrolls = {};
   final Set<String> _restoredKeys = {};
@@ -58,9 +53,8 @@ class _FeedPageState extends State<FeedPage>
   int _seenHomeRequests = 0;
   bool _restoring = false;
   String _displayedTabKey = '';
-  double _scrollAccum = 0;
 
-  /// 顶栏胶囊与信息流共用的一条弹簧。
+  /// 顶栏栏目下拉与信息流共用的一条弹簧。
   late final HoboPagerController _pager = HoboPagerController(vsync: this);
 
   @override
@@ -116,7 +110,7 @@ class _FeedPageState extends State<FeedPage>
     if (chrome == null) return;
     if (chrome.homeRequests != _seenHomeRequests) {
       _seenHomeRequests = chrome.homeRequests;
-      chrome.setHidden(false);
+      chrome.showChrome();
       unawaited(_refreshToLatest());
     }
   }
@@ -156,7 +150,7 @@ class _FeedPageState extends State<FeedPage>
   Future<void> _compose() async {
     final published = await openCompose(context);
     if (published != true || !mounted) return;
-    context.read<ChromeController>().setHidden(false);
+    context.read<ChromeController>().showChrome();
     await _refreshToLatest();
   }
 
@@ -169,37 +163,40 @@ class _FeedPageState extends State<FeedPage>
     setState(() => _mounted.add(key));
   }
 
-  /// 下滑藏起顶栏与底栏，上滑或到顶重新露出。
-  /// 连续同向滑动累计超过阈值再切换，避免手指微抖反复触发显隐动画。
-  void _handleScroll(double delta, bool atTop) {
+  /// 下滑渐进收起顶栏与底栏，上滑或到顶重新露出。
+  /// 进度直接跟手，松手吸附（见 [_handleScrollRelease]）；惯性滚动阶段
+  /// （dragging=false）不再拖动，交给吸附动画收尾。
+  void _handleScroll(double delta, bool atTop, bool dragging) {
     _scheduleSave();
     final chrome = _chrome;
     // 冷启动恢复位置也是一次 jumpTo，别把它当成用户下滑，否则顶栏和底栏
     // 一进 App 就藏起来。
     if (chrome == null || _restoring) return;
     if (atTop) {
-      _scrollAccum = 0;
-      chrome.setHidden(false);
+      chrome.showChrome();
       return;
     }
-    if (delta == 0) {
-      _scrollAccum = 0;
-      return;
-    }
-    if ((delta > 0 && _scrollAccum < 0) || (delta < 0 && _scrollAccum > 0)) {
-      _scrollAccum = 0;
-    }
-    _scrollAccum += delta;
-    final scroll = _scrolls[_activeTabKey];
-    final pixels = scroll != null && scroll.hasClients
-        ? scroll.position.pixels
-        : 0;
-    if (_scrollAccum > 24 && pixels > 240) {
-      _scrollAccum = 0;
-      chrome.setHidden(true);
-    } else if (_scrollAccum < -16) {
-      _scrollAccum = 0;
-      chrome.setHidden(false);
+    if (delta == 0) return;
+    if (dragging) chrome.dragReveal(delta);
+  }
+
+  void _handleScrollRelease() {
+    final chrome = _chrome;
+    if (chrome == null || _restoring) return;
+    chrome.releaseReveal();
+  }
+
+  Future<void> _openSidebar() async {
+    final action = await showFeedSidebar(context);
+    if (!mounted || action == null) return;
+    if (action == FeedSidebarAction.superTopic) {
+      openSuperTopicHub(context);
+    } else if (action == FeedSidebarAction.history) {
+      openHistory(context);
+    } else if (action == FeedSidebarAction.favorites) {
+      openFavorites(context);
+    } else if (action == FeedSidebarAction.settings) {
+      openSettings(context);
     }
   }
 
@@ -487,7 +484,7 @@ class _FeedPageState extends State<FeedPage>
     final settings = context.read<Settings>();
     settings.applyFeedTab(selection);
     settings.applyFeedTabKey(selection.key);
-    context.read<ChromeController>().setHidden(false);
+    context.read<ChromeController>().showChrome();
     setState(() => _mounted.add(selection.key));
   }
 
@@ -536,114 +533,14 @@ class _FeedPageState extends State<FeedPage>
     }
 
     final topPadding = MediaQuery.paddingOf(context).top;
-    // 顶栏与栏目胶囊合成一整块：隐藏时一起滑走，不留遮罩盖在信息流上。
-    final headerHeight = topPadding + _toolbarHeight + _tabsHeight;
-    final headerBar = HoboBlurBar(
-      child: Padding(
-        padding: EdgeInsets.only(top: topPadding),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              height: _toolbarHeight,
-              child: Row(
-                children: [
-                  const SizedBox(width: 16),
-                  PressScale(
-                    scale: 0.88,
-                    child: IconButton.filled(
-                      onPressed: _compose,
-                      tooltip: '发微博',
-                      icon: const GlyphIcon(
-                        HoboGlyphs.add,
-                        size: 22,
-                        fill: 1,
-                      ),
-                    ),
-                  ),
-                  const Spacer(),
-                  PressScale(
-                    scale: 0.88,
-                    child: IconButton(
-                      onPressed: () => openSuperTopicHub(context),
-                      tooltip: '超话',
-                      icon: const GlyphIcon(
-                        HoboGlyphs.superTopic,
-                        size: 22,
-                      ),
-                    ),
-                  ),
-                  PressScale(
-                    scale: 0.88,
-                    child: IconButton(
-                      onPressed: () => openHistory(context),
-                      tooltip: '浏览历史',
-                      icon: const GlyphIcon(
-                        HoboGlyphs.clock,
-                        size: 22,
-                      ),
-                    ),
-                  ),
-                  PressScale(
-                    scale: 0.88,
-                    child: IconButton(
-                      onPressed: () => openFavorites(context),
-                      tooltip: '收藏',
-                      icon: const GlyphIcon(
-                        HoboGlyphs.star,
-                        size: 22,
-                      ),
-                    ),
-                  ),
-                  PressScale(
-                    scale: 0.88,
-                    child: IconButton(
-                      onPressed: () => openSearch(context),
-                      tooltip: '搜索',
-                      icon: const GlyphIcon(Glyphs.search, size: 22),
-                    ),
-                  ),
-                  PressScale(
-                    scale: 0.88,
-                    child: IconButton(
-                      onPressed: () => openSettings(context),
-                      tooltip: '设置',
-                      icon: const GlyphIcon(
-                        HoboGlyphs.wrench,
-                        size: 22,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-              ),
-            ),
-            SizedBox(
-              height: _tabsHeight,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-                child: Center(
-                  child: HoboCapsule<String>(
-                    segments: [
-                      for (final tab in tabs) (tab.key, tab.label),
-                    ],
-                    value: selected.key,
-                    onChanged: (key) => _select(
-                      tabs.firstWhere(
-                        (tab) => tab.key == key,
-                        orElse: () => selected,
-                      ),
-                    ),
-                    pageController: _pager,
-                    height: 38,
-                    scrollable: true,
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+    final headerHeight = topPadding + FeedHeader.height;
+    final headerBar = FeedHeader(
+      topPadding: topPadding,
+      tabs: tabs,
+      selected: selected,
+      onSelectTab: _select,
+      onCompose: _compose,
+      onMenu: () => unawaited(_openSidebar()),
     );
     return Surface(
       color: SurfaceLevel.page.colorOf(context.colorScheme),
@@ -669,11 +566,10 @@ class _FeedPageState extends State<FeedPage>
             left: 0,
             right: 0,
             top: 0,
-            child: Selector<ChromeController, bool>(
-              selector: (_, chrome) => chrome.hidden,
+            child: HoboChromeReveal(
+              chrome: context.read<ChromeController>(),
+              hiddenOffset: const Offset(0, -1),
               child: headerBar,
-              builder: (_, hidden, child) =>
-                  HoboSlideHidden(hidden: hidden, child: child!),
             ),
           ),
         ],
@@ -705,6 +601,7 @@ class _FeedPageState extends State<FeedPage>
       controller: _controllerFor(tab),
       scrollController: _scrollFor(tab.key),
       onScroll: _handleScroll,
+      onScrollRelease: _handleScrollRelease,
       dockInset: true,
       padding: EdgeInsets.fromLTRB(
         16,
@@ -715,7 +612,7 @@ class _FeedPageState extends State<FeedPage>
       emptyTitle: guest ? '这里还没有内容' : '还没有微博',
       emptyMessage: guest ? '登录后内容会更全' : '下拉刷新试试',
       onRefresh: () async {
-        context.read<ChromeController>().setHidden(false);
+        context.read<ChromeController>().showChrome();
         final controller = _controllerFor(tab);
         await controller.refresh();
         if (!mounted) return;
