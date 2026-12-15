@@ -156,6 +156,15 @@ class FeedController extends ChangeNotifier {
     _notify();
   }
 
+  /// 按 id 局部更新当前最新条目的字段，避免异步回调拿旧快照覆盖期间的点赞/转发改动。
+  void updateById(String id, Status Function(Status current) transform) {
+    if (id.isEmpty) return;
+    final index = items.indexWhere((s) => s.id == id);
+    if (index < 0) return;
+    items[index] = transform(items[index]);
+    _notify();
+  }
+
   void remove(String id) {
     items.removeWhere((s) => s.id == id || s.mid == id);
     _notify();
@@ -206,6 +215,28 @@ Future<void> toggleStatusLike(
   }
 }
 
+/// 收藏：本机立刻生效，登录态且开启同步时顺带同步到微博收藏夹。
+Future<void> toggleStatusFavorite(
+  BuildContext context,
+  FeedController controller,
+  Status status,
+) async {
+  final repo = context.read<Repo>();
+  final result = await repo.toggleFavorite(status);
+  controller.updateById(
+    status.id,
+    (current) => current.copyWith(favorited: result.favorited),
+  );
+  if (!context.mounted) return;
+  final label = result.favorited ? '已收藏' : '已取消收藏';
+  final error = result.syncError;
+  showHoboToast(
+    context,
+    error == null ? label : '$label，微博收藏失败：$error',
+    level: error == null ? BannerLevel.info : BannerLevel.warning,
+  );
+}
+
 /// 转发：弹输入框，成功后把卡片上的转发数 +1。
 Future<void> repostStatus(
   BuildContext context,
@@ -247,6 +278,7 @@ class StatusList extends StatefulWidget {
     this.onOpenImage,
     this.onOpenVideo,
     this.onLongPressStatus,
+    this.onMoreStatus,
     this.onEditHistory,
     this.onLink,
     this.emptyTitle = '这里还没有内容',
@@ -285,6 +317,7 @@ class StatusList extends StatefulWidget {
   /// 点视频封面：`(这条微博的全部视频, 当前第几个)`，多视频微博靠它从任意一段进播放页。
   final void Function(List<VideoInfo> videos, int index)? onOpenVideo;
   final ValueChanged<Status>? onLongPressStatus;
+  final ValueChanged<Status>? onMoreStatus;
   final ValueChanged<Status>? onEditHistory;
 
   /// 正文里的链接（`@`、话题、网页、「查看图片」）。
@@ -322,6 +355,10 @@ class _StatusListState extends State<StatusList> {
   /// 点赞：先改本地卡片，失败再撤回。列表页没有独立状态，乐观更新最顺手。
   Future<void> _toggleLike(Status status) =>
       toggleStatusLike(context, widget.controller, status);
+
+  /// 收藏：本机立刻生效，登录态顺带写微博收藏夹。
+  Future<void> _toggleFavorite(Status status) =>
+      toggleStatusFavorite(context, widget.controller, status);
 
   /// 转发：弹输入框，成功后把卡片上的转发数 +1。
   Future<void> _repost(Status status) =>
@@ -430,6 +467,18 @@ class _StatusListState extends State<StatusList> {
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
+    // 监听全站删除集合：从任意「更多」菜单删除自己的微博后，所有列表立刻同步移除。
+    try {
+      final deletedCount = context.select<Repo, int>(
+        (r) => r.deletedStatusIds.length,
+      );
+      if (deletedCount > 0) {
+        final repo = context.read<Repo>();
+        controller.items.removeWhere((s) => repo.isDeleted(s.id));
+      }
+    } on ProviderNotFoundException {
+      // 单测里未注入 Repo 时安全跳过。
+    }
     final hasHeader = widget.headerSliver != null;
     if (controller.loading && controller.items.isEmpty && !hasHeader) {
       return const HoboLoading(label: '正在加载…');
@@ -529,6 +578,7 @@ class _StatusListState extends State<StatusList> {
         widget.lastReadBeforeId != null &&
         widget.lastReadBeforeId == status.id;
     final isLast = itemIndex == controller.items.length - 1;
+    final moreHandler = widget.onMoreStatus ?? widget.onLongPressStatus;
     return KeyedSubtree(
       // 按 id 复用 State：刷新后按位置复用会把按压态、图片、动画串到别的微博上。
       key: ValueKey(status.id.isEmpty ? 'i$itemIndex' : status.id),
@@ -551,6 +601,8 @@ class _StatusListState extends State<StatusList> {
               onLike: () => _toggleLike(status),
               onRepost: () => _repost(status),
               onComment: () => _openComments(status),
+              onFavorite: () => _toggleFavorite(status),
+              onMore: moreHandler == null ? null : () => moreHandler(status),
               onEditHistory: widget.onEditHistory == null
                   ? null
                   : () => widget.onEditHistory!(status),

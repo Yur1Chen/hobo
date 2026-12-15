@@ -198,6 +198,14 @@ class _FavoritesPageState extends State<FavoritesPage> {
                       openStatusEditHistory(context, quoted),
                   onLongPress: () => _remove(status),
                   onFavorite: () => _remove(status),
+                  onMore: () => showStatusActions(
+                    this.context,
+                    status,
+                    onDeleted: () => _dropItem(status.id),
+                    onFavoriteChanged: (fav) {
+                      if (!fav) _dropItem(status.id);
+                    },
+                  ),
                 );
               },
             ),
@@ -278,9 +286,18 @@ class _FavoritesPageState extends State<FavoritesPage> {
     return '已到收藏夹最早一条，共 $total 条$skipped';
   }
 
+  void _dropItem(String id) {
+    if (!mounted) return;
+    setState(() {
+      _items = [
+        for (final item in _items)
+          if (item.id != id) item,
+      ];
+    });
+  }
+
   Future<void> _remove(Status status) async {
     final repo = context.read<Repo>();
-    final store = context.read<Store>();
     final ok = await showHoboConfirm(
       context,
       title: '取消收藏？',
@@ -296,16 +313,9 @@ class _FavoritesPageState extends State<FavoritesPage> {
         error = e.toString();
       }
     }
-    store.removeFavorite(status.id);
-    repo.localFavoriteIds.remove(status.id);
-    repo.favoritesVersion++;
+    repo.removeLocalFavorite(status.id);
     if (!mounted) return;
-    setState(() {
-      _items = [
-        for (final item in _items)
-          if (item.id != status.id) item,
-      ];
-    });
+    _dropItem(status.id);
     showHoboToast(
       context,
       error == null ? '已移出收藏' : '本机已移出，微博收藏没删成：$error',

@@ -18,7 +18,6 @@ import 'pages/detail_page.dart';
 import 'pages/dock_glass_settings_page.dart';
 import 'pages/edit_history_page.dart';
 import 'pages/font_settings_page.dart';
-import 'pages/hot_search_page.dart';
 import 'pages/image_viewer_page.dart';
 import 'pages/library_pages.dart';
 import 'pages/login_page.dart';
@@ -35,6 +34,7 @@ import 'pages/super_topic_page.dart';
 import 'pages/video_page.dart';
 import 'pages/vote_page.dart';
 import 'pages/web_page.dart';
+import 'widgets/card_share.dart';
 import 'widgets/common.dart';
 import 'widgets/copy_dialog.dart';
 import 'widgets/image_actions.dart';
@@ -138,14 +138,6 @@ void openVideos(
 
 void openSearch(BuildContext context, {String query = ''}) {
   pushPage(context, SearchPage(initialQuery: query));
-}
-
-/// 打开完整热搜榜。选中某一条时返回它的标题，发现页拿到后直接发起搜索。
-Future<String?> openHotBoard(
-  BuildContext context, {
-  HotBoard board = HotBoard.realtime,
-}) {
-  return pushPage<String>(context, HotSearchPage(initialBoard: board));
 }
 
 void openTopic(BuildContext context, String query) {
@@ -400,8 +392,14 @@ Future<void> handleLink(BuildContext context, String raw) async {
   if (context.mounted) openWeb(context, resolved);
 }
 
-/// 微博卡片的「更多」：收藏、复制、编辑记录、标记、删除。
-Future<void> showStatusActions(BuildContext context, Status status) async {
+/// 微博卡片的「更多」：分享卡片、收藏、复制、编辑记录、标记、删除。
+Future<void> showStatusActions(
+  BuildContext context,
+  Status status, {
+  bool detail = false,
+  VoidCallback? onDeleted,
+  ValueChanged<bool>? onFavoriteChanged,
+}) async {
   final repo = context.read<Repo>();
   final tags = context.read<FollowTags>();
   final store = context.read<Store>();
@@ -411,10 +409,23 @@ Future<void> showStatusActions(BuildContext context, Status status) async {
   final tag = tags.tagOf(status.user?.id ?? '');
   final actions = <(String, VoidCallback)>[
     (
+      '复制卡片图片',
+      () => unawaited(copyStatusCardImage(context, status, detail: detail)),
+    ),
+    (
+      '分享卡片图片',
+      () => unawaited(shareStatusCardImage(context, status, detail: detail)),
+    ),
+    (
+      '保存卡片到相册',
+      () => unawaited(saveStatusCardImage(context, status, detail: detail)),
+    ),
+    (
       favorited ? '取消收藏' : '收藏',
       () async {
         // 本机立刻生效；登录态下顺带写一次微博收藏夹，写失败只提示不回滚。
         final result = await repo.toggleFavorite(status);
+        onFavoriteChanged?.call(result.favorited);
         if (!context.mounted) return;
         final label = result.favorited ? '已收藏' : '已取消收藏';
         final error = result.syncError;
@@ -522,6 +533,7 @@ Future<void> showStatusActions(BuildContext context, Status status) async {
           if (!context.mounted) return;
           try {
             await repo.deleteStatus(status.id, mid: status.mid);
+            onDeleted?.call();
             if (context.mounted) showHoboToast(context, '已删除');
           } on Object catch (e) {
             if (context.mounted) {
@@ -532,7 +544,8 @@ Future<void> showStatusActions(BuildContext context, Status status) async {
       ),
     if (store.isFavorite(status.id))
       ('移出本地收藏', () {
-        store.removeFavorite(status.id);
+        repo.removeLocalFavorite(status.id);
+        onFavoriteChanged?.call(false);
         showHoboToast(context, '已移出收藏');
       }),
   ];

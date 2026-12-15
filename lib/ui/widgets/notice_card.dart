@@ -87,10 +87,6 @@ class NoticeCard extends StatelessWidget {
                                 ),
                               ),
                             ),
-                            if (author?.verified == true) ...[
-                              const SizedBox(width: 4),
-                              const VerifiedBadge(size: 13),
-                            ],
                           ],
                         ),
                       ),

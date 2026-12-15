@@ -67,9 +67,6 @@ class ProfileAbout extends StatelessWidget {
                                   color: scheme.onSurface,
                                 ),
                           ),
-                          if (user.verified) const VerifiedBadge(size: 16),
-                          if (user.membership != Membership.none)
-                            MemberBadge(svip: user.svip),
                         ],
                       ),
                       const SizedBox(height: 6),
@@ -135,11 +132,6 @@ class ProfileAbout extends StatelessWidget {
               onPressed: () => onOpenRelations(RelationKind.followers),
               trailing: _Count(value: user.followers),
             ),
-            if (user.membership != Membership.none)
-              HoboRow(
-                title: '会员',
-                trailing: MemberBadge(svip: user.svip),
-              ),
           ],
         ),
         HoboSection(

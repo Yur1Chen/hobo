@@ -756,9 +756,19 @@ class _ProfilePageState extends State<ProfilePage>
         onLike: () => toggleStatusLike(context, controller, status),
         onRepost: () => repostStatus(context, controller, status),
         onComment: () => _openStatus(status),
+        onFavorite: () => toggleStatusFavorite(context, controller, status),
+        onMore: () => showStatusActions(
+          context,
+          status,
+          onDeleted: () => controller.remove(status.id),
+        ),
         onEditHistory: () => openStatusEditHistory(context, status),
         onQuotedEditHistory: (quoted) => openStatusEditHistory(context, quoted),
-        onLongPress: () => showStatusActions(context, status),
+        onLongPress: () => showStatusActions(
+          context,
+          status,
+          onDeleted: () => controller.remove(status.id),
+        ),
       ),
     );
   }
@@ -791,7 +801,11 @@ class _ProfilePageState extends State<ProfilePage>
         ProfileStatusGrid(
           statuses: items,
           onOpen: _openStatus,
-          onLongPress: (status) => showStatusActions(context, status),
+          onLongPress: (status) => showStatusActions(
+            context,
+            status,
+            onDeleted: () => feed.remove(status.id),
+          ),
         )
       else
         SliverPadding(

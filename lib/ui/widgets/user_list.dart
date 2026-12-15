@@ -104,31 +104,17 @@ class UserTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        user.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.tuneText(
-                          AppTextStyle.subheadline,
-                          FontCategory.author,
-                          emphasized: true,
-                          fontSize: 15,
-                          color: context.colorScheme.onSurface,
-                        ),
-                      ),
-                    ),
-                    if (user.verified) ...[
-                      const SizedBox(width: 4),
-                      const VerifiedBadge(),
-                    ],
-                    if (user.membership != Membership.none) ...[
-                      const SizedBox(width: 4),
-                      MemberBadge(svip: user.membership == Membership.svip),
-                    ],
-                  ],
+                Text(
+                  user.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.tuneText(
+                    AppTextStyle.subheadline,
+                    FontCategory.author,
+                    emphasized: true,
+                    fontSize: 15,
+                    color: context.colorScheme.onSurface,
+                  ),
                 ),
                 if (description.isNotEmpty) ...[
                   const SizedBox(height: 3),

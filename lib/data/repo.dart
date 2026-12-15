@@ -172,6 +172,7 @@ class Repo extends ChangeNotifier {
 
   /// 全局本地收藏状态：跨账号与纯本地模式共用，切号与登出都保留。
   final Map<String, bool> localFavoriteIds = {};
+  final Map<String, Future<void>> _favoriteSyncChains = {};
   int favoritesVersion = 0;
 
   /// 微博收藏夹那一侧的版本号：每写成功一次 +1，收藏页据此强制重拉。
@@ -253,6 +254,15 @@ class Repo extends ChangeNotifier {
     favoritesVersion++;
     _notify();
     return nowFavorited;
+  }
+
+  /// 显式移出本机收藏并通知界面同步刷新星标状态。
+  void removeLocalFavorite(String id) {
+    if (id.isEmpty) return;
+    store.removeFavorite(id);
+    localFavoriteIds.remove(id);
+    favoritesVersion++;
+    _notify();
   }
 
   String _loginCookie() {
@@ -2201,15 +2211,34 @@ class Repo extends ChangeNotifier {
   ///
   /// 写失败不回滚本机：用户点的是收藏，本机那份不该因为服务端拦了一下就丢掉；
   /// 失败原因交给界面提示，同时说明「本机已经收下了」。
+  /// 同一条微博连续快速点击时按 id 串行化远端同步，避免后发先至导致服务端与本地状态反转。
   Future<FavoriteToggle> toggleFavorite(Status status) async {
     final favorited = toggleLocalFavorite(status);
     if (!_shouldSyncFavorites()) return FavoriteToggle(favorited);
+    final id = status.id;
+    final previous = _favoriteSyncChains[id] ?? Future<void>.value();
+    final completer = Completer<void>();
+    _favoriteSyncChains[id] = completer.future;
     try {
-      await setOnlineFavorite(status.id, favorited: favorited);
-      return FavoriteToggle(favorited);
+      await previous;
+      // 若排队期间用户又反向点了同一条，以本地最新状态为准避免旧意图盖掉新意图。
+      final desired = isFavorited(id);
+      if (desired != favorited) {
+        return FavoriteToggle(desired);
+      }
+      await setOnlineFavorite(id, favorited: desired);
+      return FavoriteToggle(desired);
     } on Object catch (e) {
       final message = e.toString().trim();
-      return FavoriteToggle(favorited, message.isEmpty ? '收藏失败' : message);
+      return FavoriteToggle(
+        isFavorited(id),
+        message.isEmpty ? '收藏失败' : message,
+      );
+    } finally {
+      if (!completer.isCompleted) completer.complete();
+      if (identical(_favoriteSyncChains[id], completer.future)) {
+        _favoriteSyncChains.remove(id);
+      }
     }
   }
 
@@ -2272,10 +2301,15 @@ class Repo extends ChangeNotifier {
     _prevFavoriteIds = {for (final status in items) status.id};
     if (items.isNotEmpty) {
       store.addFavorites(items);
-      // 星标读的是这张内存表，镜像完顺手填上，卡片才不至于显示成「未收藏」。
+      // 星标读的是这张内存表，镜像完顺手填上并通知已挂载卡片同步刷新（不递增 favoritesVersion）。
+      var mirrored = false;
       for (final status in items) {
-        localFavoriteIds[status.id] = true;
+        if (localFavoriteIds[status.id] != true) {
+          localFavoriteIds[status.id] = true;
+          mirrored = true;
+        }
       }
+      if (mirrored) _notify();
     }
     return result;
   }

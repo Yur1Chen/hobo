@@ -18,6 +18,7 @@ import '../widgets/common.dart';
 import '../widgets/feed_list.dart';
 import '../widgets/glyphs.dart';
 import '../widgets/pager.dart';
+import '../widgets/refresh.dart';
 import '../widgets/remote_image.dart';
 import '../widgets/user_list.dart';
 
@@ -66,9 +67,11 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   String _query = '';
   String _draft = '';
   bool _searchActive = false;
+  bool _historyView = false;
   bool _updatingInput = false;
   int _suggestSeq = 0;
   int _topicsSeq = 0;
+  int _hotSeq = 0;
   _SearchMode _mode = _SearchMode.feed;
   List<String> _suggestions = const [];
   List<User> _followedCandidates = const [];
@@ -98,6 +101,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       }
     });
     _input.addListener(_onInputChanged);
+    _focus.addListener(_onFocusChanged);
   }
 
   @override
@@ -117,6 +121,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       widget.controller!.onBack = null;
     }
     _debounce?.cancel();
+    _focus.removeListener(_onFocusChanged);
     _input.dispose();
     _focus.dispose();
     _pager.dispose();
@@ -130,10 +135,21 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     return _exitSearchFlow();
   }
 
-  /// 发现页的返回键：退出当前搜索态回到落地页，不产生/退回额外路由层。
+  void _onFocusChanged() {
+    if (!mounted) return;
+    if (_focus.hasFocus && !_searchActive && _draft.isEmpty && !_historyView) {
+      final hasHistory = context.read<Settings>().searchHistory.isNotEmpty;
+      if (hasHistory) {
+        setState(() => _historyView = true);
+      }
+    }
+  }
+
+  /// 发现页的返回键：退出当前搜索态或搜索历史管理态回到落地页，不产生/退回额外路由层。
   bool _exitSearchFlow() {
     final active =
         _searchActive ||
+        _historyView ||
         _draft.isNotEmpty ||
         _query.isNotEmpty ||
         _input.text.isNotEmpty;
@@ -147,6 +163,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     _focus.unfocus();
     setState(() {
       _searchActive = false;
+      _historyView = false;
       _draft = '';
       _query = '';
       _topics = const [];
@@ -154,7 +171,11 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       _suggestions = const [];
       _followedCandidates = const [];
     });
-    if (_hot.isEmpty && !_loadingHot) _loadHot();
+    if (_hot.isEmpty &&
+        !_loadingHot &&
+        context.read<Settings>().hotBoards.isNotEmpty) {
+      _loadHot();
+    }
     return true;
   }
 
@@ -184,7 +205,12 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _focus.requestFocus();
       });
-      if (!_searchActive && _hot.isEmpty && !_loadingHot) _loadHot();
+      if (!_searchActive &&
+          _hot.isEmpty &&
+          !_loadingHot &&
+          context.read<Settings>().hotBoards.isNotEmpty) {
+        _loadHot();
+      }
       return;
     }
     final repo = context.read<Repo>();
@@ -211,33 +237,48 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     });
   }
 
-  Future<void> _loadHot() async {
+  Future<void> _loadHot({
+    bool clearExisting = false,
+    bool force = false,
+  }) async {
+    final enabledBoards = context.read<Settings>().hotBoards;
+    if (enabledBoards.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _loadingHot = false;
+          _hotError = null;
+        });
+      }
+      return;
+    }
+    if (!enabledBoards.contains(_hotBoard)) {
+      _hotBoard = HotBoard.values.firstWhere(enabledBoards.contains);
+    }
+    final seq = ++_hotSeq;
     setState(() {
       _loadingHot = true;
       _hotError = null;
+      if (clearExisting) _hot = const [];
     });
     try {
       final repo = context.read<Repo>();
-      final items = await repo.hot(board: _hotBoard);
-      if (!mounted) return;
+      final items = await repo.hot(board: _hotBoard, force: force);
+      if (!mounted || seq != _hotSeq) return;
       setState(() {
         _hot = items;
         _loadingHot = false;
       });
     } on Object catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _hotSeq) return;
+      final hadItems = _hot.isNotEmpty;
       setState(() {
         _hotError = e.toString();
         _loadingHot = false;
       });
+      if (hadItems) {
+        showHoboToast(context, '刷新热搜失败：$e', level: BannerLevel.error);
+      }
     }
-  }
-
-  /// 点「热搜榜」胶囊：开完整榜单，回来时若选了某一条就直接搜它。
-  Future<void> _openHotBoard() async {
-    final picked = await openHotBoard(context, board: _hotBoard);
-    if (!mounted || picked == null || picked.isEmpty) return;
-    _submit(picked);
   }
 
   void _submit(String text) {
@@ -259,6 +300,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     _users?.dispose();
     setState(() {
       _searchActive = true;
+      _historyView = false;
       _query = query;
       _draft = query;
       _suggestions = const [];
@@ -332,7 +374,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
-    final showBack = widget.showBack || _searchActive;
+    final showBack = widget.showBack || _searchActive || _historyView;
     return PrismScaffold(
       bar: _SearchTopBar(
         controller: _input,
@@ -348,7 +390,9 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
 
   Widget _buildBody() {
     if (!_searchActive) {
-      return _draft.isNotEmpty ? _buildCandidates() : _buildDiscover();
+      if (_draft.isNotEmpty) return _buildCandidates();
+      if (_historyView) return _buildHistoryView();
+      return _buildDiscover();
     }
     return Column(
       children: [
@@ -588,144 +632,10 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     );
   }
 
-  Widget _buildDiscover() {
+  Widget _buildHistoryView() {
     final settings = context.watch<Settings>();
     final history = settings.searchHistory;
-    final children = <Widget>[];
-    if (history.isNotEmpty) {
-      children.add(
-        Row(
-          children: [
-            Text(
-              '搜索历史',
-              style: AppTextStyle.headline.of(context).copyWith(
-                fontSize: 15,
-                color: context.colorScheme.onSurface,
-              ),
-            ),
-            const Spacer(),
-            HoboBarAction(
-              label: '清空',
-              onPressed: () => settings.clearSearchHistory(),
-            ),
-          ],
-        ),
-      );
-      children.add(const SizedBox(height: 8));
-      children.add(
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final item in history)
-              HoboRemovableChip(
-                label: item,
-                onPressed: () => _submit(item),
-                onDeleted: () => settings.removeSearchHistory(item),
-              ),
-          ],
-        ),
-      );
-      children.add(const SizedBox(height: 20));
-    }
-
-    final boards = HotBoard.values
-        .where((board) => settings.hotBoards.contains(board))
-        .toList();
-    if (boards.isNotEmpty) {
-      children.add(
-        Row(
-          children: [
-            // 标题换成胶囊：点它开完整热搜榜（发现页只铺前 30 条，榜单页给全量）。
-            HoboCard(
-              radius: 999,
-              padding: const EdgeInsets.fromLTRB(14, 6, 9, 6),
-              onPressed: () => unawaited(_openHotBoard()),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '热搜榜',
-                    style: AppTextStyle.headline.of(context).copyWith(
-                      fontSize: 15,
-                      color: context.colorScheme.onSurface,
-                    ),
-                  ),
-                  const SizedBox(width: 1),
-                  GlyphIcon(
-                    Glyphs.chevronForward,
-                    size: 16,
-                    color: context.colorScheme.onSurfaceVariant,
-                  ),
-                ],
-              ),
-            ),
-            const Spacer(),
-            IconButton(
-              onPressed: _loadHot,
-              tooltip: '刷新热搜',
-              icon: const GlyphIcon(HoboGlyphs.refresh, size: 18),
-            ),
-          ],
-        ),
-      );
-      children.add(const SizedBox(height: 8));
-      children.add(
-        SizedBox(
-          height: 40,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: boards.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (context, index) {
-              final board = boards[index];
-              return Chip(
-                label: board.label,
-                selected: board == _hotBoard,
-                onPressed: () {
-                  setState(() => _hotBoard = board);
-                  _loadHot();
-                },
-              );
-            },
-          ),
-        ),
-      );
-      children.add(const SizedBox(height: 10));
-      if (_loadingHot) {
-        children.add(
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 24),
-            child: Center(child: ActivityIndicator(size: 22)),
-          ),
-        );
-      } else if (_hotError != null) {
-        children.add(
-          HoboEmpty(
-            title: '热搜加载失败',
-            message: _hotError,
-            action: TextButton(onPressed: _loadHot, child: const Text('重试')),
-          ),
-        );
-      } else {
-        children.add(
-          HoboCard(
-            padding: EdgeInsets.zero,
-            child: Column(
-              children: [
-                for (final item in _hot.take(30))
-                  HoboRow(
-                    title: '${item.rank}. ${item.title}',
-                    subtitle: item.label.isEmpty ? null : item.label,
-                    onPressed: () => _submit(item.title),
-                  ),
-              ],
-            ),
-          ),
-        );
-      }
-    }
-
+    final scheme = context.colorScheme;
     return ListView(
       padding: EdgeInsets.fromLTRB(
         16,
@@ -733,7 +643,427 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         16,
         pageBottomInset(context),
       ),
+      children: [
+        if (history.isEmpty)
+          const Padding(
+            padding: EdgeInsets.only(top: 32),
+            child: HoboEmpty(
+              title: '暂无搜索历史',
+              message: '输入关键词或返回浏览热搜榜',
+              icon: HoboGlyphs.clock,
+            ),
+          )
+        else ...[
+          Row(
+            children: [
+              Text(
+                '搜索历史',
+                style: AppTextStyle.headline.of(context).copyWith(
+                  fontSize: 15,
+                  color: scheme.onSurface,
+                ),
+              ),
+              const Spacer(),
+              HoboBarAction(
+                label: '清空全部',
+                onPressed: () {
+                  settings.clearSearchHistory();
+                  _exitSearchFlow();
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final item in history)
+                HoboRemovableChip(
+                  label: item,
+                  onPressed: () => _submit(item),
+                  onDeleted: () {
+                    settings.removeSearchHistory(item);
+                    if (settings.searchHistory.isEmpty && mounted) {
+                      _exitSearchFlow();
+                    }
+                  },
+                ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildDiscover() {
+    final settings = context.watch<Settings>();
+    final scheme = context.colorScheme;
+    final history = settings.searchHistory;
+    final boards = HotBoard.values
+        .where((board) => settings.hotBoards.contains(board))
+        .toList();
+    final activeBoard = boards.contains(_hotBoard)
+        ? _hotBoard
+        : (boards.isNotEmpty ? boards.first : _hotBoard);
+    if (boards.isNotEmpty && activeBoard != _hotBoard) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _hotBoard == activeBoard) return;
+        setState(() => _hotBoard = activeBoard);
+        unawaited(_loadHot(clearExisting: true, force: true));
+      });
+    }
+    final showingActiveBoard = activeBoard == _hotBoard;
+
+    final children = <Widget>[];
+    if (history.isNotEmpty) {
+      children.add(
+        _CompactHistoryStrip(
+          history: history,
+          onSelect: _submit,
+          onManage: () => setState(() => _historyView = true),
+        ),
+      );
+      children.add(const SizedBox(height: 12));
+    }
+
+    if (boards.isNotEmpty) {
+      if (boards.length > 1) {
+        children.add(
+          Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 36,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: boards.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
+                    itemBuilder: (context, index) {
+                      final board = boards[index];
+                      return Chip(
+                        label: board.label,
+                        selected: board == activeBoard,
+                        onPressed: () {
+                          if (board == _hotBoard) return;
+                          setState(() => _hotBoard = board);
+                          unawaited(_loadHot(clearExisting: true, force: true));
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              IconButton(
+                onPressed: _loadingHot
+                    ? null
+                    : () => unawaited(_loadHot(force: true)),
+                tooltip: '刷新热搜',
+                icon: const GlyphIcon(HoboGlyphs.refresh, size: 18),
+              ),
+            ],
+          ),
+        );
+      } else {
+        children.add(
+          Row(
+            children: [
+              Text(
+                '热搜榜',
+                style: AppTextStyle.headline.of(context).copyWith(
+                  fontSize: 15.5,
+                  color: scheme.onSurface,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '实时更新 · 下拉刷新',
+                style: AppTextStyle.caption1.of(context).copyWith(
+                  fontSize: 12,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                onPressed: _loadingHot
+                    ? null
+                    : () => unawaited(_loadHot(force: true)),
+                tooltip: '刷新热搜',
+                icon: const GlyphIcon(HoboGlyphs.refresh, size: 18),
+              ),
+            ],
+          ),
+        );
+      }
+      children.add(const SizedBox(height: 8));
+      if (!showingActiveBoard || (_loadingHot && _hot.isEmpty)) {
+        children.add(
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 32),
+            child: Center(child: ActivityIndicator(size: 22)),
+          ),
+        );
+      } else if (_hotError != null && _hot.isEmpty) {
+        children.add(
+          HoboEmpty(
+            title: '热搜加载失败',
+            message: _hotError,
+            icon: HoboGlyphs.trending,
+            action: TextButton(
+              onPressed: () => unawaited(_loadHot(force: true)),
+              child: const Text('重试'),
+            ),
+          ),
+        );
+      } else if (_hot.isEmpty) {
+        children.add(
+          const HoboEmpty(
+            title: '这一榜还没有内容',
+            message: '过一会儿下拉刷新试试',
+            icon: HoboGlyphs.trending,
+          ),
+        );
+      } else {
+        children.add(
+          HoboCard(
+            padding: EdgeInsets.zero,
+            child: ClipRSuperellipse(
+              borderRadius: BorderRadius.circular(hoboCardRadius),
+              child: Column(
+                children: [
+                  for (var i = 0; i < _hot.length; i++)
+                    _DiscoverHotRow(
+                      item: _hot[i],
+                      showDivider: i != _hot.length - 1,
+                      onPressed: () => _submit(_hot[i].title),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+        children.add(const SizedBox(height: 14));
+        children.add(
+          Center(
+            child: Text(
+              '共 ${_hot.length} 条 · ${activeBoard.label} · 下拉刷新',
+              style: AppTextStyle.caption2.of(context).copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    final topInset = pageTopInset(context);
+    final list = ListView(
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: ClampingScrollPhysics(),
+      ),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        topInset,
+        16,
+        pageBottomInset(context),
+      ),
       children: children,
+    );
+    if (boards.isEmpty) return list;
+    return HoboRefresh(
+      onRefresh: () => _loadHot(force: true),
+      topInset: topInset,
+      child: list,
+    );
+  }
+}
+
+/// 发现页闲置态的单行横滑搜索历史轨：固定占 1 行高度，避免历史记录挤压热搜首屏。
+class _CompactHistoryStrip extends StatelessWidget {
+  const _CompactHistoryStrip({
+    required this.history,
+    required this.onSelect,
+    required this.onManage,
+  });
+
+  final List<String> history;
+  final ValueChanged<String> onSelect;
+  final VoidCallback onManage;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final pillFill = context.surfaceLevel.next.colorOf(scheme);
+    return SizedBox(
+      height: 36,
+      child: Row(
+        children: [
+          GlyphIcon(
+            HoboGlyphs.clock,
+            size: 15,
+            color: scheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: history.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              itemBuilder: (context, index) {
+                final item = history[index];
+                return ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 144),
+                  child: PressSurface(
+                    fill: pillFill,
+                    shape: AppShape.full,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    onPressed: () => onSelect(item),
+                    child: Center(
+                      child: Text(
+                        item,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyle.footnote.of(context).copyWith(
+                          fontSize: 12.5,
+                          color: scheme.onSurface,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(width: 4),
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onManage,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+              child: Text(
+                '全部',
+                style: AppTextStyle.caption1.of(context).copyWith(
+                  fontSize: 12.5,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 发现页统一热搜榜条目：等宽序号（前三高亮）+ 标题 + 右侧紧凑「爆/沸/热/新」标签。
+class _DiscoverHotRow extends StatelessWidget {
+  const _DiscoverHotRow({
+    required this.item,
+    required this.showDivider,
+    required this.onPressed,
+  });
+
+  final HotItem item;
+  final bool showDivider;
+  final VoidCallback onPressed;
+
+  static Color _badgeColor(String label, ColorScheme scheme) {
+    if (label.contains('新')) return scheme.primary;
+    if (label.contains('爆') ||
+        label.contains('沸') ||
+        label.contains('热') ||
+        label.contains('荐')) {
+      return scheme.error;
+    }
+    return scheme.onSurfaceVariant;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final top = item.rank > 0 && item.rank <= 3;
+    final badge = item.label.isEmpty ? null : _badgeColor(item.label, scheme);
+    return Column(
+      children: [
+        PressSurface(
+          fill: const Color(0x00000000),
+          shape: AppShape.none,
+          padding: const EdgeInsets.fromLTRB(14, 11, 12, 11),
+          onPressed: onPressed,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 26,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: Text(
+                    '${item.rank}',
+                    textAlign: TextAlign.center,
+                    style: AppTextStyle.body.of(context).copyWith(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: top
+                          ? scheme.error
+                          : scheme.onSurfaceVariant.withValues(alpha: 0.78),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  item.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTextStyle.body.of(context).copyWith(
+                    fontSize: 14.5,
+                    height: 1.32,
+                    fontWeight: top ? FontWeight.w600 : FontWeight.w400,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ),
+              if (badge != null) ...[
+                const SizedBox(width: 8),
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: ShapeDecoration(
+                      color: badge.withValues(alpha: 0.12),
+                      shape: AppShape.full,
+                    ),
+                    child: Text(
+                      item.label,
+                      style: AppTextStyle.caption2.of(context).copyWith(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: badge,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (showDivider)
+          Padding(
+            padding: const EdgeInsets.only(left: 48, right: 12),
+            child: SizedBox(
+              height: 0.5,
+              child: ColoredBox(
+                color: scheme.outlineVariant.withValues(alpha: 0.45),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -969,14 +1299,6 @@ class _FollowedCandidateRow extends StatelessWidget {
                         highlightColor: scheme.primary,
                       ),
                     ),
-                    if (user.verified) ...[
-                      const SizedBox(width: 4),
-                      const VerifiedBadge(size: 13),
-                    ],
-                    if (user.membership != Membership.none) ...[
-                      const SizedBox(width: 4),
-                      MemberBadge(svip: user.membership == Membership.svip),
-                    ],
                     const SizedBox(width: 6),
                     Container(
                       padding: const EdgeInsets.symmetric(

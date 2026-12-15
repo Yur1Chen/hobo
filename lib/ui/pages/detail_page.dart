@@ -504,7 +504,12 @@ class _DetailPageState extends State<DetailPage> {
     final repo = context.read<Repo>();
     final result = await repo.toggleFavorite(status);
     if (!mounted) return;
-    setState(() => _status = status.copyWith(favorited: result.favorited));
+    setState(() {
+      final latest = _status;
+      if (latest != null && latest.id == status.id) {
+        _status = latest.copyWith(favorited: result.favorited);
+      }
+    });
     final label = result.favorited ? '已收藏' : '已取消收藏';
     final error = result.syncError;
     showHoboToast(
@@ -594,7 +599,23 @@ class _DetailPageState extends State<DetailPage> {
       actions: [
         if (status != null)
           IconButton(
-            onPressed: () => showStatusActions(context, status),
+            onPressed: () => showStatusActions(
+              context,
+              status,
+              detail: true,
+              onFavoriteChanged: (fav) {
+                if (!mounted) return;
+                setState(() {
+                  final latest = _status;
+                  if (latest != null && latest.id == status.id) {
+                    _status = latest.copyWith(favorited: fav);
+                  }
+                });
+              },
+              onDeleted: () {
+                if (mounted) Navigator.of(context).maybePop();
+              },
+            ),
             tooltip: '更多',
             icon: const GlyphIcon(HoboGlyphs.more, size: 22),
           ),
@@ -840,14 +861,23 @@ class _DetailPageState extends State<DetailPage> {
                 color: status.liked ? scheme.error : iconColor,
               ),
             ),
-            IconButton(
-              onPressed: _toggleFavorite,
-              tooltip: status.favorited ? '取消收藏' : '收藏',
-              icon: _footerGlyph(
-                HoboGlyphs.bookmark,
-                filled: status.favorited,
-                color: status.favorited ? scheme.primary : iconColor,
-              ),
+            Builder(
+              builder: (context) {
+                final favorited = status.id.isEmpty
+                    ? status.favorited
+                    : context.select<Repo, bool>(
+                        (r) => r.isFavorited(status.id),
+                      );
+                return IconButton(
+                  onPressed: _toggleFavorite,
+                  tooltip: favorited ? '取消收藏' : '收藏',
+                  icon: _footerGlyph(
+                    HoboGlyphs.bookmark,
+                    filled: favorited,
+                    color: favorited ? scheme.primary : iconColor,
+                  ),
+                );
+              },
             ),
           ],
         ),

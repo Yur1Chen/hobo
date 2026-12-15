@@ -9,7 +9,6 @@ import '../font_tuning.dart';
 import '../widgets/app_icon.dart';
 import '../widgets/capsule.dart';
 import '../widgets/common.dart';
-import '../widgets/remote_image.dart';
 
 /// 字体与字号：整体缩放 + 博主名 / 正文 / 转发 / 评论 / 楼中楼 分类微调，附实时预览。
 ///
@@ -388,21 +387,11 @@ class _FontPreview extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              _author,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: authorStyle,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          const VerifiedBadge(),
-                          const SizedBox(width: 4),
-                          const MemberBadge(svip: true),
-                        ],
+                      Text(
+                        _author,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: authorStyle,
                       ),
                       const SizedBox(height: 2),
                       Text(

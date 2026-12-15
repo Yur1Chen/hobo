@@ -2,8 +2,11 @@ package com.hobo.app
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -12,10 +15,14 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.CookieManager
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
 /**
@@ -23,19 +30,23 @@ import kotlin.math.roundToInt
  * 登录完成后把整表读出来落盘，之后每次新建 WebView 再把本地那份补回去。
  * 对应 Kotlin 版 CookieVault.readDomains / inject / plant。
  *
- * 另外挂三条通道：
+ * 另外挂四条通道：
  *  - `hobo/media`：把图片 / 视频写进系统相册（MediaStore），Android 10 起不需要权限；
  *  - `hobo/icon`：切换桌面图标形状。两套图标是已经画好形状的位图，分别挂在
  *    `.IconRounded` / `.IconCircle` 两个 activity-alias 上，这里只负责开关它们；
  *  - `hobo/browser`：把网址交给系统浏览器（`Intent.ACTION_VIEW`），给内置网页的
- *    「用浏览器打开」按钮用。
+ *    「用浏览器打开」按钮用；
+ *  - `hobo/share`：卡片图片复制到剪贴板 / 调起系统分享（缓存文件走 FileProvider）。
  */
 class MainActivity : FlutterActivity() {
     private val channelName = "hobo/cookies"
     private val mediaChannelName = "hobo/media"
     private val iconChannelName = "hobo/icon"
     private val browserChannelName = "hobo/browser"
+    private val shareChannelName = "hobo/share"
     private val storageRequestCode = 0x4d44
+    private val shareExecutor = Executors.newSingleThreadExecutor()
+    private val shareFileSeq = AtomicInteger(0)
 
     /** 形状 → activity-alias 后缀；`.IconRounded` 是 AndroidManifest 里的默认入口。 */
     private val iconAliases = listOf(
@@ -60,6 +71,11 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         requestHighRefreshRate()
+    }
+
+    override fun onDestroy() {
+        shareExecutor.shutdown()
+        super.onDestroy()
     }
 
     /**
@@ -216,6 +232,189 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, shareChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "copyImage" -> {
+                        val bytes = call.argument<ByteArray>("bytes")
+                        if (bytes == null || bytes.isEmpty()) {
+                            result.error("copy_image_failed", "图片内容为空", null)
+                            return@setMethodCallHandler
+                        }
+                        val fileName = call.argument<String>("fileName")
+                        copyImageToClipboard(bytes, fileName, result)
+                    }
+                    "shareImage" -> {
+                        val bytes = call.argument<ByteArray>("bytes")
+                        if (bytes == null || bytes.isEmpty()) {
+                            result.error("share_image_failed", "图片内容为空", null)
+                            return@setMethodCallHandler
+                        }
+                        val fileName = call.argument<String>("fileName")
+                        val text = call.argument<String>("text")
+                        shareImageWithSystem(bytes, fileName, text, result)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    /** 后台线程原子落盘，主线程通过 FileProvider content:// URI 写入系统剪贴板。 */
+    private fun copyImageToClipboard(
+        bytes: ByteArray,
+        fileName: String?,
+        result: MethodChannel.Result,
+    ) {
+        val replied = AtomicBoolean(false)
+        fun replySuccess(value: Boolean) {
+            if (replied.compareAndSet(false, true)) result.success(value)
+        }
+        fun replyError(message: String) {
+            if (replied.compareAndSet(false, true)) {
+                result.error("copy_image_failed", message, null)
+            }
+        }
+        shareExecutor.execute {
+            try {
+                val file = writeSharedImage(bytes, fileName)
+                val contentUri = FileProvider.getUriForFile(
+                    this,
+                    "$packageName.share.fileprovider",
+                    file,
+                )
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) {
+                        replyError("页面已关闭")
+                        return@runOnUiThread
+                    }
+                    try {
+                        val clipboard =
+                            getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = ClipData.newUri(contentResolver, "微博卡片", contentUri)
+                        clipboard.setPrimaryClip(clip)
+                    } catch (t: Throwable) {
+                        replyError(t.message ?: "复制图片失败")
+                        return@runOnUiThread
+                    }
+                    replySuccess(true)
+                }
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    replyError(t.message ?: "复制图片失败")
+                }
+            }
+        }
+    }
+
+    /** 后台线程原子落盘，主线程调起系统分享面板。 */
+    private fun shareImageWithSystem(
+        bytes: ByteArray,
+        fileName: String?,
+        text: String?,
+        result: MethodChannel.Result,
+    ) {
+        val replied = AtomicBoolean(false)
+        fun replySuccess(value: Boolean) {
+            if (replied.compareAndSet(false, true)) result.success(value)
+        }
+        fun replyError(message: String) {
+            if (replied.compareAndSet(false, true)) {
+                result.error("share_image_failed", message, null)
+            }
+        }
+        shareExecutor.execute {
+            try {
+                val file = writeSharedImage(bytes, fileName)
+                val contentUri = FileProvider.getUriForFile(
+                    this,
+                    "$packageName.share.fileprovider",
+                    file,
+                )
+                val mime = mimeOf(file.name)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) {
+                        replyError("页面已关闭")
+                        return@runOnUiThread
+                    }
+                    try {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = mime
+                            putExtra(Intent.EXTRA_STREAM, contentUri)
+                            if (!text.isNullOrBlank()) putExtra(Intent.EXTRA_TEXT, text)
+                            // clipData 让 Android 10+ 分享面板能直接拿到缩略图预览，
+                            // 同时把读权限正确授予目标应用。
+                            clipData = ClipData.newUri(contentResolver, "微博卡片", contentUri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val chooser = Intent.createChooser(sendIntent, "分享微博卡片").apply {
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(chooser)
+                    } catch (e: ActivityNotFoundException) {
+                        replyError("没有可用的分享应用")
+                        return@runOnUiThread
+                    } catch (t: Throwable) {
+                        replyError(t.message ?: "分享图片失败")
+                        return@runOnUiThread
+                    }
+                    replySuccess(true)
+                }
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    replyError(t.message ?: "分享图片失败")
+                }
+            }
+        }
+    }
+
+    /**
+     * 先在暴露目录外写入临时文件再原子改名进入 `cacheDir/shared_cards`，每次分配唯一文件名，
+     * 避免连续分享同一条微博时覆写正在被外部应用读取的 URI；保留最近 20 个及 1 小时内文件。
+     */
+    private fun writeSharedImage(bytes: ByteArray, rawName: String?): File {
+        val now = System.currentTimeMillis()
+        val seq = shareFileSeq.incrementAndGet()
+        val sanitized = sanitizeShareName(rawName, "hobo_card.png")
+        val dot = sanitized.lastIndexOf('.')
+        val stem = if (dot > 0) sanitized.substring(0, dot) else sanitized
+        val ext = if (dot > 0) sanitized.substring(dot) else ".png"
+        val uniqueName = "${stem}_${now}_$seq$ext"
+
+        val dir = File(cacheDir, "shared_cards")
+        if (!dir.exists()) dir.mkdirs()
+        val tmp = File(cacheDir, ".hobo_share_${now}_$seq.tmp")
+        val target = File(dir, uniqueName)
+        try {
+            tmp.outputStream().use { it.write(bytes) }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
+            if (tmp.exists()) tmp.delete()
+            throw t
+        }
+        val expireBefore = now - 60L * 60L * 1000L
+        val others = dir.listFiles()
+            ?.filter { it.isFile && it.canonicalPath != target.canonicalPath }
+            ?.sortedByDescending { it.lastModified() }
+            .orEmpty()
+        others.drop(20).filter { it.lastModified() < expireBefore }.forEach { it.delete() }
+        return target
+    }
+
+    /** 去掉路径分隔符与非法字符，空白回退默认名，并补上合法的图片扩展名。 */
+    private fun sanitizeShareName(raw: String?, fallback: String): String {
+        val base = (raw ?: "")
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_")
+            .trim()
+            .trim('.', ' ')
+        val name = if (base.isBlank()) fallback else base
+        val ext = name.substringAfterLast('.', "").lowercase()
+        val validExts = setOf("png", "jpg", "jpeg", "webp", "gif")
+        return if (ext in validExts) name else "$name.png"
     }
 
     /**

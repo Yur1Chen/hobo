@@ -264,10 +264,6 @@ class CommentTile extends StatelessWidget {
               style: style,
             ),
           ),
-          if (user?.verified == true) ...[
-            const SizedBox(width: 4),
-            const VerifiedBadge(size: 12),
-          ],
           if (_isAuthor) ...[
             const SizedBox(width: 5),
             const _AuthorBadge(),

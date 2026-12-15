@@ -117,6 +117,27 @@ class MediaSaver {
     return saved ?? '';
   }
 
+  /// 直接将内存中的图片字节（如渲染好的微博卡片 PNG）保存到系统相册。
+  static Future<String> saveImageBytes(
+    Uint8List bytes, {
+    String? name,
+  }) async {
+    if (bytes.isEmpty) throw ApiException('图片内容为空');
+    final raw = name?.trim() ?? '';
+    String fileName;
+    if (raw.isEmpty) {
+      fileName = 'hobo_card_${_nextStamp()}.png';
+    } else {
+      final ext = p.extension(raw).replaceFirst('.', '').toLowerCase();
+      fileName = _imageExts.contains(ext) ? raw : '$raw.png';
+    }
+    final saved = await _channel.invokeMethod<String>('saveImage', {
+      'bytes': bytes,
+      'name': fileName,
+    });
+    return saved ?? '';
+  }
+
   /// 下载并缓存实况图附带的短视频到本地临时目录，用于看图页即时播放与相册封装。
   ///
   /// 微博实况播放页会 302 跳到签名 mov，个别情况下 `m.weibo.cn` Referer 会被拒或

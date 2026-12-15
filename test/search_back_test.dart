@@ -131,7 +131,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('1. 测试热搜一号'));
+    await tester.tap(find.text('测试热搜一号'));
     await tester.pumpAndSettle();
 
     expect(find.byType(SearchPage, skipOffstage: false), findsOneWidget);
@@ -141,14 +141,14 @@ void main() {
 
     expect(find.byType(SearchPage), findsOneWidget);
     expect(find.byTooltip('返回'), findsNothing);
-    expect(find.text('1. 测试热搜一号'), findsOneWidget);
+    expect(find.text('测试热搜一号'), findsAtLeastNWidgets(1));
     expect(controller.handleBack(), isFalse);
 
-    await tester.tap(find.text('1. 测试热搜一号'));
+    await tester.tap(find.text('测试热搜一号').last);
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
-    expect(find.text('1. 测试热搜一号'), findsOneWidget);
+    expect(find.text('测试热搜一号'), findsAtLeastNWidgets(1));
     expect(find.byTooltip('返回'), findsNothing);
   });
 
@@ -190,7 +190,7 @@ void main() {
       tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
       isTrue,
     );
-    expect(find.text('1. 测试热搜一号'), findsNothing);
+    expect(find.text('测试热搜一号'), findsNothing);
 
     // 返回键退出结果页，回到无返回键的发现落地页。
     await tester.tap(find.byTooltip('返回'));
@@ -202,7 +202,7 @@ void main() {
       tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
       isFalse,
     );
-    expect(find.text('1. 测试热搜一号'), findsOneWidget);
+    expect(find.text('测试热搜一号'), findsAtLeastNWidgets(1));
   });
 
   testWidgets('结果页搜索框铺满返回键与搜索按钮之间，不再硬凑居中', (tester) async {
@@ -237,7 +237,7 @@ void main() {
       isEmpty,
     );
     expect(find.byType(SearchPage), findsOneWidget);
-    expect(find.text('1. 测试热搜一号'), findsOneWidget);
+    expect(find.text('测试热搜一号'), findsOneWidget);
   });
 
   testWidgets('结果页清空输入后留在结果页，不切换页面也不卡在转圈', (tester) async {
@@ -250,7 +250,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(find.text('综合'), findsOneWidget);
-    expect(find.text('1. 测试热搜一号'), findsNothing);
+    expect(find.text('测试热搜一号'), findsNothing);
     expect(find.byType(ActivityIndicator), findsNothing);
     expect(find.byTooltip('返回'), findsOneWidget);
   });
@@ -348,5 +348,45 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('旧话题A'), findsNothing);
     expect(find.text('没有找到相关话题'), findsOneWidget);
+  });
+
+  testWidgets('发现页多条搜索历史只占单行横滑轨，单榜隐藏冗余胶囊，点全部可展开管理并返回', (tester) async {
+    settings.applyHotBoards(const {HotBoard.realtime});
+    for (var i = 1; i <= 8; i++) {
+      settings.pushSearchHistory('非常长的历史搜索关键词条目编号$i');
+    }
+    await tester.pumpWidget(host(const SearchPage(showBack: false)));
+    await tester.pumpAndSettle();
+
+    // 单行历史轨不挤压首屏，热搜榜与第一条热搜仍在视口上方可见。
+    expect(find.text('全部'), findsOneWidget);
+    expect(find.text('热搜榜'), findsOneWidget);
+    expect(find.text('测试热搜一号'), findsOneWidget);
+    // 单榜设置下不渲染孤立的「全部热搜」切换胶囊。
+    expect(find.text('全部热搜'), findsNothing);
+
+    final historyTop = tester.getTopLeft(find.text('全部')).dy;
+    final hotTop = tester.getTopLeft(find.text('测试热搜一号')).dy;
+    expect(hotTop - historyTop, lessThan(140));
+
+    // 切回多榜设置后展示横向榜单切换胶囊。
+    settings.applyHotBoards(const {HotBoard.realtime, HotBoard.fun});
+    await tester.pumpAndSettle();
+    expect(find.text('全部热搜'), findsOneWidget);
+    expect(find.text('文娱'), findsOneWidget);
+
+    // 点击「全部」进入完整搜索历史管理视图。
+    await tester.tap(find.text('全部'));
+    await tester.pumpAndSettle();
+    expect(find.text('搜索历史'), findsOneWidget);
+    expect(find.text('清空全部'), findsOneWidget);
+    expect(find.byTooltip('返回'), findsOneWidget);
+
+    // 点击「清空全部」自动退出历史视图回到热搜发现页。
+    await tester.tap(find.text('清空全部'));
+    await tester.pumpAndSettle();
+    expect(settings.searchHistory, isEmpty);
+    expect(find.text('全部'), findsNothing);
+    expect(find.text('测试热搜一号'), findsOneWidget);
   });
 }

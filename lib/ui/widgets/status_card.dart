@@ -94,6 +94,7 @@ class StatusCard extends StatelessWidget {
     this.expandingText = false,
     this.selected = false,
     this.frameless,
+    this.snapshot = false,
   });
 
   final Status status;
@@ -133,6 +134,9 @@ class StatusCard extends StatelessWidget {
 
   /// 是否使用无框通栏阅读流样式。默认：信息流列表为 true，详情页为 false。
   final bool? frameless;
+
+  /// 离屏导出卡片图片模式：禁止原博自动发起全文网络请求与展开动画，避免截到加载中占位文案。
+  final bool snapshot;
 
   void _handleLinkSegment(String url, String text) {
     if (isViewImageLink(text)) {
@@ -292,6 +296,7 @@ class StatusCard extends StatelessWidget {
               promoted: promoteOrigin,
               detail: detail,
               collapseOverflow: !detail,
+              autoLoadFullText: !snapshot,
               horizontalPadding: hPad,
               behind: cardFill,
               onOpen: onOpenQuoted == null
@@ -425,10 +430,22 @@ class _Header extends StatelessWidget {
     final user = status.user;
     final scheme = context.colorScheme;
 
-    // 列表态减法头部：单行展示「34px 头像 + 昵称 + 认证标」与右对齐「转发标记 · 相对时间」。
-    // 精确时间、机型来源、IP 属地与 VIP 标下沉到详情页，避免每条顶部变成元数据仪表盘。
+    // 列表态减法头部：单行展示「34px 头像 + 昵称」与右对齐「转发标记 · 相对时间」。
+    // 精确时间、机型来源与 IP 属地下沉到详情页，避免每条顶部变成元数据仪表盘。
     if (!detail) {
       final timeLabel = formatWeiboTime(status.createdAt);
+      final metaStyle = AppTextStyle.caption1.of(context).copyWith(
+        fontSize: 12,
+        height: 1.25,
+        leadingDistribution: TextLeadingDistribution.even,
+        color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
+      );
+      const metaStrut = StrutStyle(
+        fontSize: 12,
+        height: 1.25,
+        forceStrutHeight: true,
+        leadingDistribution: TextLeadingDistribution.even,
+      );
       return Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -442,88 +459,95 @@ class _Header extends StatelessWidget {
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: user == null ? null : () => onUser?.call(user),
-              child: Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      user?.name ?? '微博',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.tuneText(
-                        AppTextStyle.subheadline,
-                        FontCategory.author,
-                        emphasized: true,
-                        fontSize: 14.5,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                  ),
-                  if (user?.verified == true) ...[
-                    const SizedBox(width: 4),
-                    const VerifiedBadge(),
-                  ],
-                ],
+              child: Text(
+                user?.name ?? '微博',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.tuneText(
+                  AppTextStyle.subheadline,
+                  FontCategory.author,
+                  emphasized: true,
+                  fontSize: 14.5,
+                  color: scheme.onSurface,
+                ),
               ),
             ),
           ),
           const SizedBox(width: 8),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (silentRepost) ...[
-                GlyphIcon(
-                  HoboGlyphs.repost,
-                  size: 12.5,
-                  color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
-                ),
-                const SizedBox(width: 3),
-                Text(
-                  '转发 · ',
-                  style: AppTextStyle.caption1.of(context).copyWith(
-                    fontSize: 12,
-                    color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
-                  ),
-                ),
-              ],
-              Text(
-                timeLabel,
-                style: AppTextStyle.caption1.of(context).copyWith(
-                  fontSize: 12,
-                  color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
-                ),
-              ),
-              if (status.isEdited) ...[
-                Text(
-                  ' · ',
-                  style: AppTextStyle.caption1.of(context).copyWith(
-                    fontSize: 12,
-                    color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
-                  ),
-                ),
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onEditHistory,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: Text(
-                      '已编辑',
-                      style: AppTextStyle.caption1.of(context).copyWith(
-                        fontSize: 12,
-                        color: onEditHistory != null
-                            ? scheme.primary.withValues(alpha: 0.85)
-                            : scheme.onSurfaceVariant.withValues(alpha: 0.72),
-                      ),
+          Flexible(
+            flex: 0,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 180),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (silentRepost) ...[
+                    GlyphIcon(
+                      HoboGlyphs.repost,
+                      size: 12.5,
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
+                    ),
+                    const SizedBox(width: 3),
+                  ],
+                  Flexible(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        if (silentRepost)
+                          Text('转发 · ', style: metaStyle, strutStyle: metaStrut),
+                        Flexible(
+                          child: Text(
+                            timeLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: metaStyle,
+                            strutStyle: metaStrut,
+                          ),
+                        ),
+                        if (status.isEdited) ...[
+                          Text(
+                            ' · ',
+                            style: metaStyle.copyWith(
+                              color: scheme.onSurfaceVariant.withValues(
+                                alpha: 0.55,
+                              ),
+                            ),
+                            strutStyle: metaStrut,
+                          ),
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: onEditHistory,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Text(
+                                '已编辑',
+                                style: metaStyle.copyWith(
+                                  color: onEditHistory != null
+                                      ? scheme.primary.withValues(alpha: 0.85)
+                                      : scheme.onSurfaceVariant.withValues(
+                                          alpha: 0.72,
+                                        ),
+                                ),
+                                strutStyle: metaStrut,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                ),
-              ],
-            ],
+                ],
+              ),
+            ),
           ),
         ],
       );
     }
 
-    // 详情页保留完整元数据（精确时间、机型来源、IP 属地、会员与编辑历史胶囊）。
+    // 详情页保留完整元数据（精确时间、机型来源、IP 属地与编辑历史胶囊）。
     final meta = joinMeta([
       formatWeiboTime(status.createdAt),
       if (isRelativeWeiboTime(status.createdAt))
@@ -532,7 +556,7 @@ class _Header extends StatelessWidget {
       if (status.region.isNotEmpty) status.region,
     ]);
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Avatar(
           url: user?.avatar ?? '',
@@ -541,16 +565,17 @@ class _Header extends StatelessWidget {
         ),
         const SizedBox(width: 10),
         Expanded(
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: user == null ? null : () => onUser?.call(user),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: user == null ? null : () => onUser?.call(user),
                       child: Text(
                         user?.name ?? '微博',
                         maxLines: 1,
@@ -564,35 +589,32 @@ class _Header extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (user?.verified == true) ...[
-                      const SizedBox(width: 4),
-                      const VerifiedBadge(),
-                    ],
-                    if (user != null && user.membership != Membership.none) ...[
-                      const SizedBox(width: 4),
-                      MemberBadge(svip: user.membership == Membership.svip),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Text(
+                  ),
+                  if (status.isEdited)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: _EditedTag(onTap: onEditHistory, compact: true),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 3),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: user == null ? null : () => onUser?.call(user),
+                child: Text(
                   meta,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: AppTextStyle.caption1.of(context).copyWith(
                     fontSize: 12,
+                    height: 1.35,
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
-        if (status.isEdited)
-          Padding(
-            padding: const EdgeInsets.only(left: 6),
-            child: _EditedTag(onTap: onEditHistory),
-          ),
       ],
     );
   }
@@ -1718,6 +1740,7 @@ class RetweetBlock extends StatefulWidget {
     this.promoted = false,
     this.detail = false,
     this.collapseOverflow = false,
+    this.autoLoadFullText = true,
     this.horizontalPadding = 16,
     this.behind,
     this.onOpen,
@@ -1735,6 +1758,7 @@ class RetweetBlock extends StatefulWidget {
   final bool promoted;
   final bool detail;
   final bool collapseOverflow;
+  final bool autoLoadFullText;
   final double horizontalPadding;
   final Color? behind;
   final VoidCallback? onOpen;
@@ -1764,7 +1788,9 @@ class _RetweetBlockState extends State<RetweetBlock> {
   @override
   void initState() {
     super.initState();
-    if (widget.detail && isTruncatedWeiboHtml(widget.status.textHtml)) {
+    if (widget.detail &&
+        widget.autoLoadFullText &&
+        isTruncatedWeiboHtml(widget.status.textHtml)) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _loadDetailFullText());
     }
   }
@@ -1779,13 +1805,16 @@ class _RetweetBlockState extends State<RetweetBlock> {
       _loading = false;
       _loadFailed = false;
       _fullHtml = null;
-      if (widget.detail && isTruncatedWeiboHtml(widget.status.textHtml)) {
+      if (widget.detail &&
+          widget.autoLoadFullText &&
+          isTruncatedWeiboHtml(widget.status.textHtml)) {
         WidgetsBinding.instance.addPostFrameCallback(
           (_) => _loadDetailFullText(),
         );
       }
     } else if (!oldWidget.detail &&
         widget.detail &&
+        widget.autoLoadFullText &&
         _fullHtml == null &&
         isTruncatedWeiboHtml(_displayHtml)) {
       WidgetsBinding.instance.addPostFrameCallback(
@@ -2109,65 +2138,102 @@ class ActionRow extends StatelessWidget {
     return count > 0 ? formatCount(count) : '';
   }
 
+  bool _isFavorited(BuildContext context) {
+    if (status.id.isEmpty) return status.favorited;
+    try {
+      return context.select<Repo, bool>((r) => r.isFavorited(status.id));
+    } on ProviderNotFoundException {
+      return status.favorited;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final muted = context.colorScheme.onSurfaceVariant.withValues(alpha: 0.74);
+    final favorited = _isFavorited(context);
 
     if (compact) {
       return Row(
         children: [
-          _ActionButton(
-            glyph: HoboGlyphs.repost,
-            label: _label(status.reposts, '转发'),
-            semanticLabel: '转发 ${status.reposts}',
-            color: muted,
-            compact: true,
-            onPressed: onRepost,
-          ),
-          const SizedBox(width: 24),
-          _ActionButton(
-            glyph: HoboGlyphs.comment,
-            label: _label(status.comments, '评论'),
-            semanticLabel: '评论 ${status.comments}',
-            color: muted,
-            compact: true,
-            onPressed: onComment,
-          ),
-          const SizedBox(width: 24),
-          _ActionButton(
-            glyph: HoboGlyphs.like,
-            label: _label(status.attitudes, '赞'),
-            semanticLabel: status.liked
-                ? '取消赞 ${status.attitudes}'
-                : '赞 ${status.attitudes}',
-            filled: status.liked,
-            animateFill: true,
-            color: status.liked ? context.colorScheme.error : muted,
-            compact: true,
-            onPressed: onLike,
-          ),
-          const Spacer(),
-          if (onFavorite != null)
-            _ActionButton(
-              glyph: HoboGlyphs.bookmark,
-              label: '',
-              semanticLabel: status.favorited ? '取消收藏' : '收藏',
-              filled: status.favorited,
-              animateFill: true,
-              color: status.favorited ? context.colorScheme.primary : muted,
-              compact: true,
-              onPressed: onFavorite,
+          Expanded(
+            child: Row(
+              children: [
+                Flexible(
+                  child: _ActionButton(
+                    glyph: HoboGlyphs.repost,
+                    label: _label(status.reposts, '转发'),
+                    semanticLabel: '转发 ${status.reposts}',
+                    color: muted,
+                    compact: true,
+                    onPressed: onRepost,
+                  ),
+                ),
+                const SizedBox(width: 18),
+                Flexible(
+                  child: _ActionButton(
+                    glyph: HoboGlyphs.comment,
+                    label: _label(status.comments, '评论'),
+                    semanticLabel: '评论 ${status.comments}',
+                    color: muted,
+                    compact: true,
+                    onPressed: onComment,
+                  ),
+                ),
+                const SizedBox(width: 18),
+                Flexible(
+                  child: _ActionButton(
+                    glyph: HoboGlyphs.like,
+                    label: _label(status.attitudes, '赞'),
+                    semanticLabel: status.liked
+                        ? '取消赞 ${status.attitudes}'
+                        : '赞 ${status.attitudes}',
+                    filled: status.liked,
+                    animateFill: true,
+                    color: status.liked ? context.colorScheme.error : muted,
+                    compact: true,
+                    onPressed: onLike,
+                  ),
+                ),
+              ],
             ),
+          ),
+          if (onFavorite != null || onMore != null) const SizedBox(width: 8),
+          if (onFavorite != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: _ActionButton(
+                glyph: HoboGlyphs.bookmark,
+                label: '',
+                semanticLabel: favorited ? '取消收藏' : '收藏',
+                filled: favorited,
+                animateFill: true,
+                color: favorited ? context.colorScheme.primary : muted,
+                compact: true,
+                onPressed: onFavorite,
+              ),
+            ),
+          if (onFavorite != null && onMore != null) const SizedBox(width: 8),
           if (onMore != null)
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
+            Semantics(
+              button: true,
+              label: '更多',
               onTap: onMore,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                child: GlyphIcon(
-                  HoboGlyphs.more,
-                  size: 18,
-                  color: muted,
+              excludeSemantics: true,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onMore,
+                child: SizedBox(
+                  height: 32,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: Center(
+                      child: GlyphIcon(
+                        HoboGlyphs.more,
+                        size: 18,
+                        color: muted,
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -2217,24 +2283,30 @@ class ActionRow extends StatelessWidget {
             padding: const EdgeInsets.only(left: 8),
             child: _ActionButton(
               glyph: HoboGlyphs.bookmark,
-              label: status.favorited ? '已收藏' : '收藏',
-              semanticLabel: status.favorited ? '取消收藏' : '收藏',
-              filled: status.favorited,
+              label: favorited ? '已收藏' : '收藏',
+              semanticLabel: favorited ? '取消收藏' : '收藏',
+              filled: favorited,
               animateFill: true,
-              color: status.favorited ? context.colorScheme.primary : null,
+              color: favorited ? context.colorScheme.primary : null,
               onPressed: onFavorite,
             ),
           ),
         if (onMore != null)
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
+          Semantics(
+            button: true,
+            label: '更多',
             onTap: onMore,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-              child: GlyphIcon(
-                HoboGlyphs.more,
-                size: 20,
-                color: context.colorScheme.onSurfaceVariant,
+            excludeSemantics: true,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onMore,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                child: GlyphIcon(
+                  HoboGlyphs.more,
+                  size: 20,
+                  color: context.colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
           ),
@@ -2296,11 +2368,15 @@ class _ActionButton extends StatelessWidget {
               ),
               if (label.isNotEmpty) ...[
                 const SizedBox(width: 4),
-                Text(
-                  label,
-                  style: AppTextStyle.caption1.of(context).copyWith(
-                    fontSize: 12,
-                    color: tint,
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyle.caption1.of(context).copyWith(
+                      fontSize: 12,
+                      color: tint,
+                    ),
                   ),
                 ),
               ],

@@ -67,6 +67,17 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity-alias>
+        <!-- 复制 / 分享卡片图片时通过 content:// URI 授权其他应用读取缓存文件，
+             用独立子类避开 image_picker_android 自带的 FileProvider 合并冲突。 -->
+        <provider
+            android:name=".ShareFileProvider"
+            android:authorities="${applicationId}.share.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/share_file_paths" />
+        </provider>
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
