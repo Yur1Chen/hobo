@@ -272,6 +272,38 @@ void main() {
       );
     });
 
+    test('buildVideoPlaybackAttempts 把过期的当前档位排到未过期候选之后', () {
+      final now = DateTime.fromMillisecondsSinceEpoch(1796043000 * 1000);
+      const expired = 1796030000;
+      const fresh = 1796047000;
+      const video = VideoInfo(
+        title: 't',
+        cover: '',
+        url: 'https://f.video.weibocdn.com/o0/hd.mp4?Expires=$expired',
+        statusId: '9002',
+        qualities: [
+          VideoQuality(
+            label: '高清',
+            url: 'https://f.video.weibocdn.com/o0/hd.mp4?Expires=$expired',
+          ),
+          VideoQuality(
+            label: '标清',
+            url: 'https://f.video.weibocdn.com/o0/sd.mp4?Expires=$fresh',
+          ),
+        ],
+      );
+
+      final attempts = buildVideoPlaybackAttempts(
+        video,
+        video.qualities[0],
+        allowFallback: true,
+        now: now,
+      );
+      expect(attempts.first.url, contains('sd.mp4'));
+      expect(attempts.last.url, contains('hd.mp4'));
+      expect(attempts.last.url, contains('Expires=$expired'));
+    });
+
     test('直链与网页视频页正确区分', () {
       expect(
         isDirectVideoMediaUrl('https://f.video.weibocdn.com/o0/a.mp4?label=mp4_720p'),

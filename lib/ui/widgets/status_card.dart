@@ -11,7 +11,6 @@ import '../font_tuning.dart';
 import '../theme.dart';
 import 'common.dart';
 import 'glyphs.dart';
-import 'press_scale.dart';
 import 'remote_image.dart';
 import 'weibo_text.dart';
 
@@ -89,6 +88,7 @@ class StatusCard extends StatelessWidget {
     this.onQuotedEditHistory,
     this.showActions = true,
     this.detail = false,
+    this.expandingText = false,
     this.selected = false,
     this.frameless,
   });
@@ -121,6 +121,9 @@ class StatusCard extends StatelessWidget {
   final ValueChanged<Status>? onQuotedEditHistory;
   final bool showActions;
   final bool detail;
+
+  /// 详情页正在异步拉取长微博全文时为 true，配合平滑撑开与轻提示避免媒体瞬移。
+  final bool expandingText;
 
   /// 平板双栏里右栏正在显示这一条时高亮指示，列表和详情对得上。
   final bool selected;
@@ -167,41 +170,51 @@ class StatusCard extends StatelessWidget {
       ),
       // 正文区：非转发直接渲染；转发且当前博主写了字时只渲染当前博主这一段；
       // 当前博主纯转发没写字时跳过正文占位，避免无意义留白。
+      // 详情页包一层 ClipRect + AnimatedSize：长微博全文异步回来时平滑撑开，
+      // 下方的图片与视频顺势下移而不会在一帧内生硬瞬移。
       if (!hasRetweet) ...[
         const SizedBox(height: 10),
-        WeiboText(
-          html: status.textHtml,
-          style: context.tuneText(
-            AppTextStyle.body,
-            FontCategory.body,
-            fontSize: 15,
-            height: 1.6,
-            color: scheme.onSurface,
-          ).copyWith(letterSpacing: 0.15),
-          linkColor: bodyLinkColor,
-          maxLines: detail ? 400 : 8,
-          pillViewImageLinks: true,
-          onLink: onLink,
-          onLinkSegment: onLink == null ? null : _handleLinkSegment,
+        _DetailExpandableText(
+          animate: detail,
+          expanding: detail && expandingText,
+          child: WeiboText(
+            html: status.textHtml,
+            style: context.tuneText(
+              AppTextStyle.body,
+              FontCategory.body,
+              fontSize: 15,
+              height: 1.6,
+              color: scheme.onSurface,
+            ).copyWith(letterSpacing: 0.15),
+            linkColor: bodyLinkColor,
+            maxLines: detail ? 400 : 8,
+            pillViewImageLinks: true,
+            onLink: onLink,
+            onLinkSegment: onLink == null ? null : _handleLinkSegment,
+          ),
         ),
       ] else if (chain != null &&
           !isSilentLead &&
           chain.lead.segments.isNotEmpty) ...[
         const SizedBox(height: 10),
-        WeiboText.segments(
-          segments: chain.lead.segments,
-          style: context.tuneText(
-            AppTextStyle.body,
-            FontCategory.body,
-            fontSize: 15,
-            height: 1.6,
-            color: scheme.onSurface,
-          ).copyWith(letterSpacing: 0.15),
-          linkColor: bodyLinkColor,
-          maxLines: detail ? 400 : 8,
-          pillViewImageLinks: true,
-          onLink: onLink,
-          onLinkSegment: onLink == null ? null : _handleLinkSegment,
+        _DetailExpandableText(
+          animate: detail,
+          expanding: detail && expandingText,
+          child: WeiboText.segments(
+            segments: chain.lead.segments,
+            style: context.tuneText(
+              AppTextStyle.body,
+              FontCategory.body,
+              fontSize: 15,
+              height: 1.6,
+              color: scheme.onSurface,
+            ).copyWith(letterSpacing: 0.15),
+            linkColor: bodyLinkColor,
+            maxLines: detail ? 400 : 8,
+            pillViewImageLinks: true,
+            onLink: onLink,
+            onLinkSegment: onLink == null ? null : _handleLinkSegment,
+          ),
         ),
       ],
       // 中间转发链：平级左侧 2px 细竖线 + 自动过滤纯转发噪音 + 原地展开。
@@ -223,6 +236,7 @@ class StatusCard extends StatelessWidget {
         StatusMediaView(
           media: status.media,
           heroScope: status.id.isNotEmpty ? 's:${status.id}' : null,
+          collapseOverflow: !detail,
           onImage: onImage,
           onLongPressImage: onLongPressImage,
           onVideo: onVideo,
@@ -273,6 +287,7 @@ class StatusCard extends StatelessWidget {
               status: status.retweeted!,
               heroScope: 'rt:${status.id}:${status.retweeted!.id}',
               promoted: promoteOrigin,
+              collapseOverflow: !detail,
               horizontalPadding: hPad,
               behind: cardFill,
               onOpen: onOpenQuoted == null
@@ -306,26 +321,53 @@ class StatusCard extends StatelessWidget {
 
     Widget surface;
     if (!useFrameless) {
-      // 圆角外卡 + 贴边灰带：仅含转发灰带的卡片需要 ClipRRect 裁切灰带外圆角；
-      // 普通微博外层 ShapeDecoration 自带圆角，省掉每帧多余的抗锯齿裁剪 pass。
+      // 圆角外卡 + 贴边灰带：统一补上克制的细描边与浅色微投影，
+      // 转发灰带裁在内层，细描边画在前景层，卡片边缘与背景绝不融为一体。
+      final dark = scheme.brightness == Brightness.dark;
       final borderSide = selected
           ? BorderSide(color: scheme.primary.withValues(alpha: 0.55), width: 1.5)
-          : null;
-      final decorated = DecoratedBox(
-        decoration: ShapeDecoration(
-          color: cardFill,
-          shape: borderSide == null
-              ? AppShape.all(hoboCardRadius)
-              : AppShape.all(hoboCardRadius).copyWith(side: borderSide),
-        ),
-        child: content,
-      );
-      surface = hasRetweet
-          ? ClipRSuperellipse(
+          : BorderSide(
+              color: scheme.outlineVariant.withValues(
+                alpha: dark ? 0.30 : 0.65,
+              ),
+              width: 0.6,
+            );
+      final cardShape = AppShape.all(hoboCardRadius).copyWith(side: borderSide);
+      final cardShadow = dark
+          ? null
+          : const [
+              BoxShadow(
+                color: Color(0x0A000000),
+                blurRadius: 8,
+                offset: Offset(0, 1),
+              ),
+            ];
+      if (hasRetweet) {
+        surface = DecoratedBox(
+          decoration: ShapeDecoration(
+            color: cardFill,
+            shape: AppShape.all(hoboCardRadius),
+            shadows: cardShadow,
+          ),
+          child: DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: ShapeDecoration(shape: cardShape),
+            child: ClipRSuperellipse(
               borderRadius: BorderRadius.circular(hoboCardRadius),
-              child: decorated,
-            )
-          : decorated;
+              child: content,
+            ),
+          ),
+        );
+      } else {
+        surface = DecoratedBox(
+          decoration: ShapeDecoration(
+            color: cardFill,
+            shape: cardShape,
+            shadows: cardShadow,
+          ),
+          child: content,
+        );
+      }
     } else {
       surface = ColoredBox(color: cardFill, child: content);
       if (selected) {
@@ -805,13 +847,57 @@ class _UnavailableRetweetStrip extends StatelessWidget {
 }
 
 Color _retweetBandFill(ColorScheme scheme, {Color? behind}) {
+  if (scheme.brightness == Brightness.light) {
+    // 浅色模式固定用比页面画布(#EFEFF2)更浅一档的柔和灰带(#F6F7F9)，
+    // 既与纯白主卡区分，又彻底避免左右贴边与页面背景撞色。
+    return scheme.surfaceContainerLow;
+  }
   final base = behind ?? scheme.surface;
-  return Color.alphaBlend(
-    scheme.brightness == Brightness.dark
-        ? const Color(0x16FFFFFF)
-        : const Color(0x0D000000),
-    base,
-  );
+  return Color.alphaBlend(const Color(0x14FFFFFF), base);
+}
+
+/// 详情页长微博正文平滑撑开包装：仅在详情页启用，信息流卡片零开销直通。
+class _DetailExpandableText extends StatelessWidget {
+  const _DetailExpandableText({
+    required this.animate,
+    required this.expanding,
+    required this.child,
+  });
+
+  final bool animate;
+  final bool expanding;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!animate) return child;
+    final scheme = context.colorScheme;
+    return ClipRect(
+      child: AnimatedSize(
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.topCenter,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            child,
+            if (expanding)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  '正在展开全文…',
+                  style: AppTextStyle.caption1.of(context).copyWith(
+                    fontSize: 12,
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// 卡片右上角与转发块里的「已编辑」标签：支持直接点击查看编辑历史。
@@ -899,6 +985,7 @@ class PicGrid extends StatelessWidget {
     this.onOpen,
     this.onLongPress,
     this.hero = true,
+    this.collapseOverflow = false,
     this.heroScope,
     this.maxWidthFactor = 1,
   });
@@ -907,8 +994,14 @@ class PicGrid extends StatelessWidget {
   final void Function(List<Pic> pics, int index)? onOpen;
   final void Function(List<Pic> pics, int index)? onLongPress;
   final bool hero;
+
+  /// 信息流里超过 9 张图时折叠为 3×3 九宫格，在第 9 格叠加 `+N` 角标；
+  /// 点击任意缩略图仍把完整图集交给看图页。
+  final bool collapseOverflow;
   final String? heroScope;
   final double maxWidthFactor;
+
+  static const _maxCollapsedCount = 9;
 
   List<Pic> get _taggedPics {
     if (!hero) return pics;
@@ -972,10 +1065,17 @@ class PicGrid extends StatelessWidget {
             ),
           );
         }
+        final overflowCount =
+            collapseOverflow && items.length > _maxCollapsedCount
+            ? items.length - _maxCollapsedCount
+            : 0;
+        final visibleItems = overflowCount > 0
+            ? items.sublist(0, _maxCollapsedCount)
+            : items;
         final cellWidth = (available - 4.0 * (columns - 1)) / columns;
         final rows = <Widget>[];
-        for (var row = 0; row * columns < items.length; row++) {
-          final slice = items.skip(row * columns).take(columns).toList();
+        for (var row = 0; row * columns < visibleItems.length; row++) {
+          final slice = visibleItems.skip(row * columns).take(columns).toList();
           rows.add(
             Padding(
               padding: EdgeInsets.only(top: row == 0 ? 0 : 4),
@@ -991,6 +1091,12 @@ class PicGrid extends StatelessWidget {
                                 pic: slice[col],
                                 hero: hero,
                                 width: cellWidth > 0 ? cellWidth : null,
+                                overflowCount:
+                                    overflowCount > 0 &&
+                                        row * columns + col ==
+                                            _maxCollapsedCount - 1
+                                    ? overflowCount
+                                    : 0,
                                 onTap: onOpen == null
                                     ? null
                                     : () => onOpen!(
@@ -1063,33 +1169,30 @@ class _SinglePic extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       onLongPress: onLongPress,
-      child: PressScale(
-        scale: hoboMediaPressScale,
-        child: Container(
-          foregroundDecoration: ShapeDecoration(
-            shape: AppShape.all(AppCorner.md).copyWith(
-              side: BorderSide(
-                color: context.colorScheme.outlineVariant.withValues(alpha: 0.45),
-                width: 0.6,
-              ),
+      child: Container(
+        foregroundDecoration: ShapeDecoration(
+          shape: AppShape.all(AppCorner.md).copyWith(
+            side: BorderSide(
+              color: context.colorScheme.outlineVariant.withValues(alpha: 0.45),
+              width: 0.6,
             ),
           ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(AppCorner.md),
-            child: AspectRatio(
-              aspectRatio: aspectRatio,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  image,
-                  if (pic.isLive)
-                    const Positioned(
-                      right: 8,
-                      top: 8,
-                      child: _LiveBadge(),
-                    ),
-                ],
-              ),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(AppCorner.md),
+          child: AspectRatio(
+            aspectRatio: aspectRatio,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                image,
+                if (pic.isLive)
+                  const Positioned(
+                    right: 8,
+                    top: 8,
+                    child: _LiveBadge(),
+                  ),
+              ],
             ),
           ),
         ),
@@ -1126,6 +1229,7 @@ class _PicTile extends StatelessWidget {
     required this.pic,
     this.hero = true,
     this.width,
+    this.overflowCount = 0,
     this.onTap,
     this.onLongPress,
   });
@@ -1133,6 +1237,7 @@ class _PicTile extends StatelessWidget {
   final Pic pic;
   final bool hero;
   final double? width;
+  final int overflowCount;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
 
@@ -1159,33 +1264,45 @@ class _PicTile extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       onLongPress: onLongPress,
-      child: PressScale(
-        scale: hoboMediaPressScale,
-        child: Container(
-          foregroundDecoration: ShapeDecoration(
-            shape: AppShape.all(AppCorner.md).copyWith(
-              side: BorderSide(
-                color: context.colorScheme.outlineVariant.withValues(alpha: 0.45),
-                width: 0.6,
-              ),
+      child: Container(
+        foregroundDecoration: ShapeDecoration(
+          shape: AppShape.all(AppCorner.md).copyWith(
+            side: BorderSide(
+              color: context.colorScheme.outlineVariant.withValues(alpha: 0.45),
+              width: 0.6,
             ),
           ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(AppCorner.md),
-            child: AspectRatio(
-              aspectRatio: 1,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  image,
-                  if (pic.isLive)
-                    const Positioned(
-                      right: 6,
-                      top: 6,
-                      child: _LiveBadge(),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(AppCorner.md),
+          child: AspectRatio(
+            aspectRatio: 1,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                image,
+                if (pic.isLive && overflowCount <= 0)
+                  const Positioned(
+                    right: 6,
+                    top: 6,
+                    child: _LiveBadge(),
+                  ),
+                if (overflowCount > 0)
+                  ColoredBox(
+                    color: const Color(0x8A000000),
+                    child: Center(
+                      child: Text(
+                        '+$overflowCount',
+                        style: AppTextStyle.title3.of(context).copyWith(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFFFFFFFF),
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
                     ),
-                ],
-              ),
+                  ),
+              ],
             ),
           ),
         ),
@@ -1200,6 +1317,7 @@ class StatusMediaView extends StatelessWidget {
     super.key,
     required this.media,
     this.heroScope,
+    this.collapseOverflow = false,
     this.onImage,
     this.onLongPressImage,
     this.onVideo,
@@ -1207,6 +1325,7 @@ class StatusMediaView extends StatelessWidget {
 
   final List<StatusMedia> media;
   final String? heroScope;
+  final bool collapseOverflow;
   final void Function(List<Pic> pics, int index)? onImage;
   final void Function(List<Pic> pics, int index)? onLongPressImage;
   final void Function(List<VideoInfo> videos, int index)? onVideo;
@@ -1256,6 +1375,7 @@ class StatusMediaView extends StatelessWidget {
             pics: [for (final item in current.items) item.pic!],
             heroScope: runs.length == 1 ? heroScope : '${heroScope ?? 'm'}#r$run',
             hero: hero,
+            collapseOverflow: collapseOverflow,
             onOpen: onImage,
             onLongPress: onLongPressImage,
           ),
@@ -1371,36 +1491,33 @@ class _VideoTile extends StatelessWidget {
       label: total > 1 ? '第 $position 个视频，共 $total 个' : '播放视频',
       child: GestureDetector(
         onTap: onTap,
-        child: PressScale(
-          scale: hoboMediaPressScale,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(AppCorner.md),
-            child: AspectRatio(
-              aspectRatio: 16 / 9,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  RemoteImage(
-                    url: video.cover,
-                    width: width,
-                    fit: BoxFit.cover,
-                    placeholderColor: const Color(0xFF1A1A1A),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(AppCorner.md),
+          child: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                RemoteImage(
+                  url: video.cover,
+                  width: width,
+                  fit: BoxFit.cover,
+                  placeholderColor: const Color(0xFF1A1A1A),
+                ),
+                const Center(child: _PlayBadge(size: 34)),
+                if (total > 1)
+                  Positioned(
+                    left: 6,
+                    top: 6,
+                    child: _MediaCounter(label: '$position/$total'),
                   ),
-                  const Center(child: _PlayBadge(size: 34)),
-                  if (total > 1)
-                    Positioned(
-                      left: 6,
-                      top: 6,
-                      child: _MediaCounter(label: '$position/$total'),
-                    ),
-                  if (duration.isNotEmpty)
-                    Positioned(
-                      right: 6,
-                      bottom: 6,
-                      child: _MediaCounter(label: duration),
-                    ),
-                ],
-              ),
+                if (duration.isNotEmpty)
+                  Positioned(
+                    right: 6,
+                    bottom: 6,
+                    child: _MediaCounter(label: duration),
+                  ),
+              ],
             ),
           ),
         ),
@@ -1449,42 +1566,39 @@ class _VideoBlock extends StatelessWidget {
             : MediaQuery.sizeOf(context).width - 64;
         return GestureDetector(
           onTap: onTap,
-          child: PressScale(
-            scale: hoboMediaPressScale,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(AppCorner.md),
-              child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    RemoteImage(
-                      url: video.cover,
-                      width: width,
-                      fit: BoxFit.cover,
-                      placeholderColor: const Color(0xFF1A1A1A),
-                    ),
-                    const Center(child: _PlayBadge()),
-                    if (video.title.isNotEmpty)
-                      Positioned(
-                        left: 10,
-                        right: 10,
-                        bottom: 8,
-                        child: Text(
-                          video.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTextStyle.caption1.of(context).copyWith(
-                            fontSize: 12,
-                            color: const Color(0xFFFFFFFF),
-                            shadows: const [
-                              Shadow(color: Color(0x99000000), blurRadius: 4),
-                            ],
-                          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(AppCorner.md),
+            child: AspectRatio(
+              aspectRatio: 16 / 9,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  RemoteImage(
+                    url: video.cover,
+                    width: width,
+                    fit: BoxFit.cover,
+                    placeholderColor: const Color(0xFF1A1A1A),
+                  ),
+                  const Center(child: _PlayBadge()),
+                  if (video.title.isNotEmpty)
+                    Positioned(
+                      left: 10,
+                      right: 10,
+                      bottom: 8,
+                      child: Text(
+                        video.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyle.caption1.of(context).copyWith(
+                          fontSize: 12,
+                          color: const Color(0xFFFFFFFF),
+                          shadows: const [
+                            Shadow(color: Color(0x99000000), blurRadius: 4),
+                          ],
                         ),
                       ),
-                  ],
-                ),
+                    ),
+                ],
               ),
             ),
           ),
@@ -1536,17 +1650,14 @@ class _BigPicBlock extends StatelessWidget {
             : MediaQuery.sizeOf(context).width - 64;
         return GestureDetector(
           onTap: onTap,
-          child: PressScale(
-            scale: hoboMediaPressScale,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(AppCorner.md),
-              child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: RemoteImage(
-                  url: sizedImageUrl(bigPic.url, 690),
-                  width: width,
-                  fit: BoxFit.cover,
-                ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(AppCorner.md),
+            child: AspectRatio(
+              aspectRatio: 16 / 9,
+              child: RemoteImage(
+                url: sizedImageUrl(bigPic.url, 690),
+                width: width,
+                fit: BoxFit.cover,
               ),
             ),
           ),
@@ -1592,6 +1703,7 @@ class RetweetBlock extends StatelessWidget {
     required this.status,
     this.heroScope,
     this.promoted = false,
+    this.collapseOverflow = false,
     this.horizontalPadding = 16,
     this.behind,
     this.onOpen,
@@ -1606,6 +1718,7 @@ class RetweetBlock extends StatelessWidget {
   final Status status;
   final String? heroScope;
   final bool promoted;
+  final bool collapseOverflow;
   final double horizontalPadding;
   final Color? behind;
   final VoidCallback? onOpen;
@@ -1720,6 +1833,7 @@ class RetweetBlock extends StatelessWidget {
                   media: status.media,
                   heroScope: heroScope ??
                       (status.id.isNotEmpty ? 'rt:${status.id}' : null),
+                  collapseOverflow: collapseOverflow,
                   onImage: onImage,
                   onLongPressImage: onLongPressImage,
                   onVideo: onVideo,

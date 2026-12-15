@@ -67,6 +67,34 @@ ThemeData hoboTheme({
       surfaceTint: exactAccent,
     );
   }
+  if (brightness == Brightness.light) {
+    // 浅色模式拉开清晰的三档层次：中性浅灰画布(#EFEFF2) -> 转发浅带(#F6F7F9) -> 纯白卡片(#FFFFFF)，
+    // 开启莫奈取色时仅保留克制的微弱色相，避免卡片与背景融为一体。
+    final canvasBase = tintCards
+        ? Color.lerp(const Color(0xFFEFEFF2), scheme.surfaceContainer, 0.25)!
+        : const Color(0xFFEFEFF2);
+    final subtleBand = tintCards
+        ? Color.lerp(const Color(0xFFF6F7F9), scheme.surfaceContainerLow, 0.22)!
+        : const Color(0xFFF6F7F9);
+    scheme = scheme.copyWith(
+      surface: const Color(0xFFFFFFFF),
+      surfaceBright: const Color(0xFFFFFFFF),
+      surfaceContainerLowest: const Color(0xFFFFFFFF),
+      surfaceContainerLow: subtleBand,
+      surfaceContainer: canvasBase,
+      surfaceContainerHigh: tintCards
+          ? Color.lerp(const Color(0xFFE5E6EA), scheme.surfaceContainerHigh, 0.25)!
+          : const Color(0xFFE5E6EA),
+      surfaceContainerHighest: tintCards
+          ? Color.lerp(
+              const Color(0xFFDDE0E6),
+              scheme.surfaceContainerHighest,
+              0.25,
+            )!
+          : const Color(0xFFDDE0E6),
+      outlineVariant: const Color(0xFFDCDFE5),
+    );
+  }
   return ThemeData(
     colorScheme: scheme,
     scaffoldBackgroundColor: SurfaceLevel.page.colorOf(scheme),

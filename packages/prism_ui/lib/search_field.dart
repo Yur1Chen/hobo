@@ -35,6 +35,9 @@ class SearchField extends StatefulWidget {
   final VoidCallback? onSubmitted;
   final Widget? trailing;
 
+  /// 是否在输入非空时显示右侧清除按钮；页面自带返回键时可关闭，避免两个关闭入口重复。
+  final bool showClear;
+
   const SearchField({
     super.key,
     this.onChanged,
@@ -47,6 +50,7 @@ class SearchField extends StatefulWidget {
     this.hintText,
     this.onSubmitted,
     this.trailing,
+    this.showClear = true,
   });
 
   @override
@@ -82,6 +86,7 @@ class _SearchFieldState extends State<SearchField> {
       builder: (_, _) {
         final empty = _controller.text.isEmpty;
         final ringed = remote || FocusMovedByKey.instance.value;
+        final showSuffix = trailing != null || (!empty && widget.showClear);
         return TextField(
           controller: _controller,
           focusNode: widget.focusNode,
@@ -107,9 +112,8 @@ class _SearchFieldState extends State<SearchField> {
             focusedBorder: pill.copyWith(
               borderSide: ringed ? focusRingSide(colorScheme) : BorderSide.none,
             ),
-            contentPadding: EdgeInsetsDirectional.only(
-              end: empty && trailing == null ? 12 : 0,
-            ),
+            // 左右边缘留出等距内边距：左侧放大镜从 12dp 起，无右侧按钮时文字也收到 12dp。
+            contentPadding: EdgeInsetsDirectional.only(end: showSuffix ? 0 : 12),
             prefixIcon: Padding(
               padding: const EdgeInsetsDirectional.only(start: _glyphInset),
               child: GlyphIcon(widget.glyph, size: 20),
@@ -117,13 +121,13 @@ class _SearchFieldState extends State<SearchField> {
             prefixIconConstraints: const BoxConstraints.tightFor(
               width: _textInset,
             ),
-            suffixIcon: empty && trailing == null
+            suffixIcon: !showSuffix
                 ? null
                 : Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       ?trailing,
-                      if (!empty)
+                      if (widget.showClear && !empty)
                         SizedBox(
                           width: _clearReach,
                           child: IconButton(
@@ -139,7 +143,7 @@ class _SearchFieldState extends State<SearchField> {
                             ),
                           ),
                         )
-                      else
+                      else if (empty)
                         const SizedBox(width: 8),
                     ],
                   ),

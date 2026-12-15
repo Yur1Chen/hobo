@@ -271,18 +271,59 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
-    // 不要题头：搜索框直接占顶栏这一行，内容紧贴着它往下排。
+    final scheme = context.colorScheme;
+    final dark = scheme.brightness == Brightness.dark;
+    final searchFill = dark
+        ? scheme.surfaceContainerHigh
+        : const Color(0xFFFFFFFF);
+    // 不要题头：搜索框直接占顶栏这一行，给足胶囊底色与细描边让可点区域一目了然。
+    final searchCapsule = DecoratedBox(
+      decoration: ShapeDecoration(
+        color: searchFill,
+        shape: AppShape.full.copyWith(
+          side: BorderSide(
+            color: scheme.outlineVariant.withValues(
+              alpha: dark ? 0.36 : 0.65,
+            ),
+            width: 0.7,
+          ),
+        ),
+        shadows: dark
+            ? null
+            : const [
+                BoxShadow(
+                  color: Color(0x0A000000),
+                  blurRadius: 8,
+                  offset: Offset(0, 1),
+                ),
+              ],
+      ),
+      child: SearchField(
+        controller: _input,
+        focusNode: _focus,
+        height: 40,
+        fill: searchFill,
+        hintText: '搜索微博、用户、话题',
+        // 带返回键的搜索页不再放右侧清除按钮，避免和回退箭头重复。
+        showClear: !widget.showBack,
+        onSubmitted: () => _submit(_input.text),
+        onChanged: (_) {},
+      ),
+    );
+    final leadingWidth = widget.showBack
+        ? appBarLeadingWidth(isCompactBar(context, ViewScope.isMobileOf(context)))
+        : 0.0;
     return PrismScaffold(
       bar: HoboAppBar(
         leading: widget.showBack ? const HoboBackButton() : null,
-        title: SearchField(
-          controller: _input,
-          focusNode: _focus,
-          hintText: '搜索微博、用户、话题',
-          onSubmitted: () => _submit(_input.text),
-          onChanged: (_) {},
-        ),
-        titleSpacing: widget.showBack ? 0 : 16,
+        // 返回键占掉左侧 leadingWidth，右侧同步留出等宽空白，让胶囊在整页中居中对称。
+        title: widget.showBack
+            ? Padding(
+                padding: EdgeInsetsDirectional.only(end: leadingWidth),
+                child: searchCapsule,
+              )
+            : searchCapsule,
+        titleSpacing: widget.showBack ? 4 : 16,
         toolbarHeight: 56,
       ),
       body: _buildBody(),

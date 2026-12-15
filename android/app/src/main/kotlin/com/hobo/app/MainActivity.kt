@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.CookieManager
@@ -15,6 +16,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import kotlin.math.roundToInt
 
 /**
  * 登录 WebView 与 App 共用系统 CookieManager，所以登录态的真源是它：
@@ -49,6 +51,78 @@ class MainActivity : FlutterActivity() {
         "https://weibo.com" to ".weibo.com",
         "https://passport.weibo.cn" to "passport.weibo.cn",
     )
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        requestHighRefreshRate()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        requestHighRefreshRate()
+    }
+
+    /**
+     * 主动向系统申请当前分辨率下的最高刷新率（如 120Hz），
+     * 避免 HyperOS / MIUI 等系统将未声明高刷的 Flutter 页面默认锁在 60Hz。
+     */
+    private fun requestHighRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        try {
+            val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val currentMode = currentDisplay.mode
+            val bestMode = currentDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null) {
+                val attrs = window.attributes
+                // 必须比较窗口的 preferredDisplayModeId，而不是当前 display mode：
+                // 冷启动/触摸加速瞬间系统可能临时已在 120Hz，此时 currentMode 已等于
+                // bestMode；若因此跳过写入窗口偏好，加速结束后系统会回落到 60Hz。
+                if (attrs.preferredDisplayModeId != bestMode.modeId) {
+                    attrs.preferredDisplayModeId = bestMode.modeId
+                    window.attributes = attrs
+                }
+                requestXiaomiHighRefreshRate(bestMode.refreshRate.roundToInt())
+            }
+        } catch (_: Throwable) {
+            // 个别定制 ROM 若不支持动态切档则安全回退系统默认。
+        }
+    }
+
+    /**
+     * HyperOS / MIUI 的 PowerKeeper 会把未声明 appCategory 的 Flutter 应用误放进
+     * mDefaultGameApp(60)，以高于窗口偏好的优先级强制 60Hz。新版清单已用
+     * android:appCategory="social" 避免被误分类；对已经进入旧名单的安装包，
+     * 按小米游戏服务同样的广播把自己的刷新率白名单覆盖为屏幕最高档。
+     */
+    private fun requestXiaomiHighRefreshRate(fps: Int) {
+        if (fps <= 60) return
+        val maker = Build.MANUFACTURER.lowercase()
+        val brand = Build.BRAND.lowercase()
+        if (maker != "xiaomi" && brand != "xiaomi" && brand != "redmi" && brand != "poco") {
+            return
+        }
+        try {
+            val intent = Intent("com.xiaomi.joyose.OVERRIDE_GAME_FRESHRATE").apply {
+                setPackage("com.miui.powerkeeper")
+                putExtra("override_pkg_name", packageName)
+                putExtra("override_freshrate", fps)
+                addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+            }
+            sendBroadcast(intent)
+        } catch (_: Throwable) {
+            // 非 HyperOS / PowerKeeper 被裁剪时静默忽略。
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)

@@ -165,7 +165,9 @@ class _ProfilePageState extends State<ProfilePage>
   }
 
   void _handleScrollRelease() {
-    if (!_isTab || _restoringScroll || !TickerMode.valuesOf(context).enabled) return;
+    if (!_isTab || _restoringScroll || !TickerMode.valuesOf(context).enabled) {
+      return;
+    }
     context.read<ChromeController>().releaseReveal();
   }
 
@@ -597,12 +599,6 @@ class _ProfilePageState extends State<ProfilePage>
     final topInset = MediaQuery.paddingOf(context).top;
     final actions = <ProfileHeaderAction>[
       (glyph: HoboGlyphs.more, tooltip: '更多', onPressed: () => _showMore(user)),
-      if (!widget.showBack)
-        (
-          glyph: HoboGlyphs.wrench,
-          tooltip: '设置',
-          onPressed: () => openSettings(context),
-        ),
     ];
     return PrismScaffold(
       bar: const _ZeroBar(),
@@ -968,7 +964,11 @@ class _ProfilePageState extends State<ProfilePage>
         ));
       }
     }
-    actions.addAll([('复制主页链接', _copyLink), ('刷新主页', _refresh)]);
+    actions.addAll([
+      ('复制主页链接', _copyLink),
+      ('刷新主页', _refresh),
+      if (self) ('设置', () => openSettings(context)),
+    ]);
     await showHoboActionSheet(context, title: user.name, actions: actions);
   }
 }

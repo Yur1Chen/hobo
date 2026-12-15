@@ -516,14 +516,22 @@ class HoboCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
-    final edge = border ?? (selected
-        ? BorderSide(color: scheme.primary.withValues(alpha: 0.55), width: 1.5)
-        : null);
+    final dark = scheme.brightness == Brightness.dark;
+    final edge = border ??
+        (selected
+            ? BorderSide(
+                color: scheme.primary.withValues(alpha: 0.55),
+                width: 1.5,
+              )
+            : BorderSide(
+                color: scheme.outlineVariant.withValues(
+                  alpha: dark ? 0.28 : 0.55,
+                ),
+                width: 0.6,
+              ));
     final card = PressSurface(
       fill: fill ?? context.surfaceLevel.next.colorOf(scheme),
-      shape: edge == null
-          ? AppShape.all(radius)
-          : AppShape.all(radius).copyWith(side: edge),
+      shape: AppShape.all(radius).copyWith(side: edge),
       padding: padding,
       onPressed: onPressed,
       child: child,

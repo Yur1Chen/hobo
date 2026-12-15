@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -16,6 +17,8 @@ import 'data/store.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 开启触控事件重采样，对齐高刷屏幕的 VSync 节拍，消除手指跟手拖动时的细碎抖动。
+  GestureBinding.instance.resamplingEnabled = true;
   // 适度调高内存图片缓存上限，减少多图微博信息流反复滑动时的纹理驱逐与重复解码。
   PaintingBinding.instance.imageCache
     ..maximumSize = 1500

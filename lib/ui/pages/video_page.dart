@@ -69,8 +69,9 @@ class VideoPlaybackAttempt {
 
 /// 为一次视频加载规划尝试顺序：
 /// - 始终先把微博系明文 `http://` 归一化为 `https://`（兼容旧收藏/历史里留存的地址）；
+/// - 未过期地址永远排在已过期签名地址之前，避免先撞一串 403；
 /// - 针对当前档位依次尝试 `m.weibo.cn` 与 `weibo.com` Referer；
-/// - 首次加载（[allowFallback] = true）时，把其余未过期清晰度档位也排进候选，
+/// - 首次加载（[allowFallback] = true）时，把其余清晰度档位也排进候选，
 ///   任一单档 403 / 签名过期 / 编码不支持时自动回退到可播档位。
 List<VideoPlaybackAttempt> buildVideoPlaybackAttempts(
   VideoInfo video,
@@ -78,12 +79,15 @@ List<VideoPlaybackAttempt> buildVideoPlaybackAttempts(
   required bool allowFallback,
   DateTime? now,
 }) {
-  final out = <VideoPlaybackAttempt>[];
+  final freshOut = <VideoPlaybackAttempt>[];
+  final expiredOut = <VideoPlaybackAttempt>[];
   final seen = <String>{};
 
   void addPair(String rawUrl, VideoQuality? quality, {bool withDesktop = false}) {
     final normalized = normalizeMediaUrl(rawUrl);
     if (!isDirectVideoMediaUrl(normalized)) return;
+    final expired = isMediaUrlExpired(normalized, now: now);
+    final out = expired ? expiredOut : freshOut;
     final candidates = <String>[
       if (normalized.toLowerCase().startsWith('http://'))
         'https://${normalized.substring(7)}',
@@ -116,24 +120,24 @@ List<VideoPlaybackAttempt> buildVideoPlaybackAttempts(
   final primaryUrl = selected?.url ?? video.url;
   addPair(primaryUrl, selected, withDesktop: true);
 
-  if (!allowFallback) return out;
-
-  final freshQualities = <VideoQuality>[];
-  final expiredQualities = <VideoQuality>[];
-  for (final quality in video.qualities) {
-    if (isMediaUrlExpired(quality.url, now: now)) {
-      expiredQualities.add(quality);
-    } else {
-      freshQualities.add(quality);
+  if (allowFallback) {
+    final freshQualities = <VideoQuality>[];
+    final expiredQualities = <VideoQuality>[];
+    for (final quality in video.qualities) {
+      if (isMediaUrlExpired(quality.url, now: now)) {
+        expiredQualities.add(quality);
+      } else {
+        freshQualities.add(quality);
+      }
+    }
+    for (final quality in [...freshQualities, ...expiredQualities]) {
+      addPair(quality.url, quality);
+    }
+    if (video.url.isNotEmpty) {
+      addPair(video.url, video.current);
     }
   }
-  for (final quality in [...freshQualities, ...expiredQualities]) {
-    addPair(quality.url, quality);
-  }
-  if (video.url.isNotEmpty) {
-    addPair(video.url, video.current);
-  }
-  return out;
+  return [...freshOut, ...expiredOut];
 }
 
 /// 视频播放。微博 CDN 只认带 Referer 的请求，所以给播放器带上请求头；
@@ -310,6 +314,23 @@ class _VideoPageState extends State<VideoPage> {
         _error = '这一条不是视频直链';
       });
       return false;
+    }
+
+    // 首次加载时如果所有候选签名都已过期（常见于冷启动恢复的旧快照），
+    // 不要依次去撞 403：先回源刷新详情拿新签名地址再初始化播放器。
+    if (!switching &&
+        allowRefresh &&
+        _video.statusId.isNotEmpty &&
+        attempts.every((attempt) => isMediaUrlExpired(attempt.url))) {
+      final fresh = await _refreshVideoInfo();
+      if (!mounted) return false;
+      if (fresh != null && fresh.url.isNotEmpty) {
+        setState(() {
+          _videos[_index] = fresh;
+          _quality = fresh.current;
+        });
+        return _init(startAt: startAt, play: play, allowRefresh: false);
+      }
     }
 
     final repo = context.read<Repo>();

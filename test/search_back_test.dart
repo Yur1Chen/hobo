@@ -135,11 +135,41 @@ void main() {
     await tester.tap(find.textContaining('测试热搜一号'));
     await tester.pumpAndSettle();
     expect(find.byType(SearchPage, skipOffstage: false), findsNWidgets(2));
+    expect(find.byTooltip('清空搜索'), findsNothing);
 
-    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.enterText(find.byType(TextField), '');
     await tester.pumpAndSettle();
 
     expect(find.byType(SearchPage, skipOffstage: false), findsOneWidget);
+    expect(find.text('1. 测试热搜一号'), findsOneWidget);
+  });
+
+  testWidgets('带返回键的搜索页胶囊相对整页左右对称', (tester) async {
+    await tester.pumpWidget(host(const SearchPage(initialQuery: '测试')));
+    await tester.pumpAndSettle();
+
+    final pageWidth = tester.getSize(find.byType(SearchPage)).width;
+    final field = tester.getRect(find.byType(SearchField));
+    expect(field.center.dx, closeTo(pageWidth / 2, 0.5));
+    expect(field.left, closeTo(pageWidth - field.right, 0.5));
+  });
+
+  testWidgets('发现页有输入时才显示真正的清空按钮', (tester) async {
+    await tester.pumpWidget(host(const SearchPage(showBack: false)));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('清空搜索'), findsNothing);
+
+    await tester.enterText(find.byType(TextField), '测试');
+    await tester.pump();
+    expect(find.byTooltip('清空搜索'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pump();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      isEmpty,
+    );
+    expect(find.byType(SearchPage), findsOneWidget);
     expect(find.text('1. 测试热搜一号'), findsOneWidget);
   });
 
@@ -147,8 +177,8 @@ void main() {
     await tester.pumpWidget(host(const SearchPage(initialQuery: '测试')));
     await tester.pumpAndSettle();
 
-    expect(find.byTooltip('清空搜索'), findsOneWidget);
-    await tester.tap(find.byTooltip('清空搜索'));
+    expect(find.byTooltip('清空搜索'), findsNothing);
+    await tester.enterText(find.byType(TextField), '');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 

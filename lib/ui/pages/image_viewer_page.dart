@@ -580,6 +580,27 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   TransformationController _controllerFor(int index) {
     return _controllers.putIfAbsent(index, () {
       final ctrl = TransformationController();
+      // 已知宽高比的长图在首帧直接就位到「铺满屏幕宽度 + 顶部对齐」，
+      // 避免 Hero 先拉成窄条再二段缩放。
+      final aspect = _aspectOf(index);
+      if (aspect != null &&
+          !_viewport.isEmpty &&
+          LongImageFit.isLong(aspect) &&
+          !_autoScaled.contains(index)) {
+        final scale = LongImageFit.readableScale(aspect, _viewport);
+        if (scale > 1.01) {
+          _autoScaled.add(index);
+          ctrl.value = LongImageFit.topAligned(
+            aspect: aspect,
+            viewport: _viewport,
+            scale: scale,
+          );
+          if (index == _index) {
+            _currentZoomed = true;
+            _pageLocked = _locksPaging(index, scale);
+          }
+        }
+      }
       ctrl.addListener(() {
         if (!mounted || index != _index) return;
         final scale = ctrl.value.getMaxScaleOnAxis();
@@ -1289,7 +1310,25 @@ class _ImageViewerPageState extends State<ImageViewerPage>
 
     Widget heroWidget = Hero(
       tag: picHeroTag(pic),
-      createRectTween: (begin, end) => RectTween(begin: begin, end: end),
+      createRectTween: (begin, end) {
+        final isLong = knownAspect != null && LongImageFit.isLong(knownAspect);
+        if (!isLong || _viewport.isEmpty) {
+          return RectTween(begin: begin, end: end);
+        }
+        // 长图已按宽度铺满且顶对齐，变换后的全局高度远超视口；将超出屏幕的部分
+        // 裁剪到当前可视视口，确保展开/收起 Hero 一步顺滑铺满屏幕而不飞出底边。
+        Rect? clampVisible(Rect? rect) {
+          if (rect == null || rect.height <= _viewport.height * 1.05) {
+            return rect;
+          }
+          final clipped = rect.intersect(Offset.zero & _viewport);
+          return clipped.isEmpty ? rect : clipped;
+        }
+        return RectTween(
+          begin: clampVisible(begin),
+          end: clampVisible(end),
+        );
+      },
       flightShuttleBuilder: (
         flightContext,
         animation,

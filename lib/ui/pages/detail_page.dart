@@ -41,6 +41,7 @@ class _DetailPageState extends State<DetailPage> {
   final List<Comment> _comments = [];
   Status? _status;
   bool _loading = true;
+  bool _expandingFullText = false;
   bool _loadingComments = true;
   bool _loadingMore = false;
   bool _end = false;
@@ -58,6 +59,12 @@ class _DetailPageState extends State<DetailPage> {
   /// 不能拿「按热度」的结果盖到「按时间」的列表上。
   int _commentsRequest = 0;
 
+  bool _looksTruncated(Status? s) {
+    if (s == null) return false;
+    final html = s.textHtml;
+    return html.contains('>全文</a>') || html.endsWith('全文');
+  }
+
   @override
   void initState() {
     super.initState();
@@ -65,6 +72,7 @@ class _DetailPageState extends State<DetailPage> {
     if (prefill != null) {
       _status = prefill;
       _loading = false;
+      _expandingFullText = _looksTruncated(prefill);
     }
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadAll());
   }
@@ -75,6 +83,21 @@ class _DetailPageState extends State<DetailPage> {
 
   Future<void> _loadStatus() async {
     final repo = context.read<Repo>();
+    // 若缓存里已有这条微博的完整详情，先用缓存立刻铺出全文，减少首屏跳动。
+    if (_expandingFullText) {
+      try {
+        final cached = await repo.detail(widget.statusId, force: false);
+        if (mounted && cached != null && !_looksTruncated(cached)) {
+          setState(() {
+            _status = cached;
+            _loading = false;
+            _expandingFullText = false;
+          });
+        }
+      } on Object catch (_) {
+        // 缓存未命中时继续走远端回源。
+      }
+    }
     try {
       final status = await repo.detail(widget.statusId, force: true);
       if (!mounted) return;
@@ -82,12 +105,14 @@ class _DetailPageState extends State<DetailPage> {
       setState(() {
         _status = status;
         _loading = false;
+        _expandingFullText = false;
       });
     } on Object catch (e) {
       if (mounted) {
         setState(() {
           _error = e.toString();
           _loading = false;
+          _expandingFullText = false;
         });
       }
     }
@@ -365,6 +390,7 @@ class _DetailPageState extends State<DetailPage> {
       StatusCard(
         status: status,
         detail: true,
+        expandingText: _expandingFullText,
         onOpen: null,
         onOpenQuoted: (quoted) => openStatus(context, quoted),
         onUser: (user) => openUser(context, user),
