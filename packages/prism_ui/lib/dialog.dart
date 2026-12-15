@@ -11,7 +11,6 @@ import 'package:prism_ui/context.dart';
 import 'package:prism_ui/input.dart';
 import 'package:prism_ui/liquid_glass.dart';
 import 'package:prism_ui/motion.dart';
-import 'package:prism_ui/navigation_dock.dart';
 import 'package:prism_ui/shape.dart';
 import 'package:prism_ui/surface.dart';
 import 'package:prism_ui/theme_data.dart';
@@ -25,8 +24,6 @@ const double _alertWidth = 348;
 const double _contentMaxWidth = 300;
 // Material 3 sets a filled field's text 4 in past its content padding.
 const double _fieldInputGap = 4;
-const double _pressGrowth = 4;
-const double _pressPull = 3;
 const double _pressedFillShare = 0.4;
 const double _pressedDarkDefaultShare = 0.5;
 
@@ -302,14 +299,14 @@ class _RenderAlertGlass extends RenderProxyBox {
       _pane.clear();
     } else {
       final rect = _surfaceRectIn(this).shift(offset);
-      // One capture serves the entry's scale and a press.
+      // One capture serves the entry's scale.
       _pane.paint(
         context,
         rect,
         shape: LiquidGlassCorners.circular(AppCorner.alert),
         style: _style,
         shadows: _shadows,
-        hold: rect.inflate(_pressGrowth + _pressPull),
+        hold: rect,
         steadyFrost: true,
         rim: _rim,
       );
@@ -486,20 +483,14 @@ class AlertDialog extends StatelessWidget {
         ),
       ),
     );
-    return ElasticPress(
-      pullPastEdges: true,
-      maxGrowth: _pressGrowth,
-      maxPull: _pressPull,
-      panelOf: _surfaceRectIn,
-      child: glass
-          ? _AlertGlass(
-              style: LiquidGlassStyle.alert(colorScheme),
-              rim: showRim ? LiquidGlassRim.alert(colorScheme) : null,
-              shadows: menuShadows(colorScheme),
-              child: dialog,
-            )
-          : dialog,
-    );
+    return glass
+        ? _AlertGlass(
+            style: LiquidGlassStyle.alert(colorScheme),
+            rim: showRim ? LiquidGlassRim.alert(colorScheme) : null,
+            shadows: menuShadows(colorScheme),
+            child: dialog,
+          )
+        : dialog;
   }
 
   Widget _buildTitle() {

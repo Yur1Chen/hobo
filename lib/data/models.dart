@@ -232,6 +232,9 @@ class Pic {
 
   bool get isLive => live.isNotEmpty;
 
+  /// 高宽比 >= 2 视为长图（与看图页 `LongImageFit.ratio` 保持一致）。
+  bool get isLong => width > 0 && height > 0 && height >= width * 2;
+
   Pic withHeroTag(String tag) => Pic(
     thumb: thumb,
     large: large,
@@ -360,6 +363,16 @@ bool _isPlaceholderPic(Map<String, dynamic> p) {
   return !name.contains('.') || name.startsWith('&');
 }
 
+(int, int) _firstPositiveSize(Iterable<Map<String, dynamic>?> candidates) {
+  for (final map in candidates) {
+    if (map == null) continue;
+    final w = map.intOf('width');
+    final h = map.intOf('height');
+    if (w > 0 && h > 0) return (w, h);
+  }
+  return (0, 0);
+}
+
 Pic? _picOf(Map<String, dynamic>? p) {
   if (p == null) return null;
   final large = p.obj('large') ?? p.obj('largest') ?? p.obj('original');
@@ -371,11 +384,12 @@ Pic? _picOf(Map<String, dynamic>? p) {
   ]);
   if (url.isEmpty && large == null) return null;
   final geo = large?.obj('geo') ?? p.obj('geo');
+  final (width, height) = _firstPositiveSize([geo, large, thumbObj, p]);
   return Pic(
     thumb: firstNonEmpty([url, large?.str('url') ?? '']),
     large: firstNonEmpty([large?.str('url') ?? '', url]),
-    width: geo?.intOf('width') ?? large?.intOf('width') ?? p.intOf('width'),
-    height: geo?.intOf('height') ?? large?.intOf('height') ?? p.intOf('height'),
+    width: width,
+    height: height,
     live: liveVideoUrl(p),
   );
 }

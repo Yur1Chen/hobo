@@ -10,6 +10,7 @@ import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../data/image_disk_cache.dart';
 import '../../data/media_saver.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
@@ -18,7 +19,7 @@ import '../widgets/common.dart';
 import '../widgets/glyphs.dart';
 import '../widgets/image_actions.dart' show formatBatchSaveSummary;
 import '../widgets/remote_image.dart';
-import '../widgets/status_card.dart' show picHeroTag;
+import '../widgets/status_card.dart' show clampLongHeroRect, picHeroTag;
 
 enum _LiveState { idle, loading, ready, failed }
 
@@ -172,6 +173,18 @@ class LongImageFit {
       viewport - scale * (origin + content),
       -scale * origin,
     );
+  }
+
+  static Rect clampHeroRect(Rect rect, Size viewport) =>
+      clampLongHeroRect(rect, viewport);
+
+  /// 计算长图在 [rect] 位置下，视口当前看到的纵向对齐值（-1 顶部，+1 底部），
+  /// 让用户滚到长图中段后关闭时，能从当前画面平滑缩回顶对齐缩略图。
+  static double visibleAlignmentY(Rect rect, Size viewport) {
+    final overflow = rect.height - viewport.height;
+    if (viewport.isEmpty || overflow <= 1.0) return -1.0;
+    final scrolled = (-rect.top).clamp(0.0, overflow);
+    return -1.0 + 2.0 * (scrolled / overflow);
   }
 }
 
@@ -816,8 +829,13 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     const target = 2.5;
     final point = details.localPosition;
     final matrix = Matrix4.identity()
-      ..translate(-point.dx * (target - 1), -point.dy * (target - 1))
-      ..scale(target);
+      ..translateByDouble(
+        -point.dx * (target - 1),
+        -point.dy * (target - 1),
+        0,
+        1,
+      )
+      ..scaleByDouble(target, target, 1, 1);
     _animateZoom(index, matrix);
   }
 
@@ -1297,10 +1315,13 @@ class _ImageViewerPageState extends State<ImageViewerPage>
                   ? liveCtrl.value.aspectRatio
                   : null));
 
+    final longImage = knownAspect != null && LongImageFit.isLong(knownAspect);
+
     Widget imageLayer = _ProgressiveViewerImage(
       thumbUrl: pic.thumb,
       largeUrl: largeUrl,
       fit: knownAspect != null ? BoxFit.cover : BoxFit.contain,
+      alignment: longImage ? Alignment.topCenter : Alignment.center,
       onResolvedSize: (width, height) {
         if (width > 0 && height > 0) {
           _recordResolvedAspect(index, width / height);
@@ -1310,9 +1331,17 @@ class _ImageViewerPageState extends State<ImageViewerPage>
 
     Widget heroWidget = Hero(
       tag: picHeroTag(pic),
-      // 长图目的地是按宽度铺满并顶对齐的高矩形；保持 tween 矩形原比例，飞行层里的
-      // BoxFit.cover 才能从缩略图居中裁切平滑过渡到完整长图顶部，不能被裁成屏幕比例。
-      createRectTween: (begin, end) => RectTween(begin: begin, end: end),
+      // 长图目的地是按宽度铺满并顶对齐的高矩形；将其裁剪到可视视口内，配合顶对齐的
+      // BoxFit.cover 缩略图与穿梭层，在屏幕窗口内直接平滑展开并无缝交接给长图本体。
+      createRectTween: (begin, end) {
+        final vp = _viewport.isEmpty ? MediaQuery.sizeOf(context) : _viewport;
+        return RectTween(
+          begin: begin,
+          end: longImage && end != null
+              ? LongImageFit.clampHeroRect(end, vp)
+              : end,
+        );
+      },
       flightShuttleBuilder: (
         flightContext,
         animation,
@@ -1320,6 +1349,20 @@ class _ImageViewerPageState extends State<ImageViewerPage>
         fromHeroContext,
         toHeroContext,
       ) {
+        double popStartAlignY = -1.0;
+        if (flightDirection == HeroFlightDirection.pop && longImage) {
+          final vp = _viewport.isEmpty ? MediaQuery.sizeOf(context) : _viewport;
+          final matrix = _controllerFor(index).value;
+          final scale = matrix.getMaxScaleOnAxis();
+          final fitted = LongImageFit.fittedSize(knownAspect, vp);
+          final scaledHeight = fitted.height * scale;
+          final top =
+              matrix.getTranslation().y + (vp.height - fitted.height) / 2 * scale;
+          popStartAlignY = LongImageFit.visibleAlignmentY(
+            Rect.fromLTWH(0, top, vp.width, scaledHeight),
+            vp,
+          );
+        }
         return _ImageHeroShuttle(
           animation: animation,
           flightDirection: flightDirection,
@@ -1328,6 +1371,8 @@ class _ImageViewerPageState extends State<ImageViewerPage>
           largeUrl: largeUrl,
           thumbUrl: pic.thumb,
           sourceCornerRadius: widget.sourceCornerRadius,
+          longImage: longImage,
+          popStartAlignY: popStartAlignY,
         );
       },
       child: imageLayer,
@@ -1391,8 +1436,6 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     }
 
     // 长图：横向按宽度铺满后没得平移（也在这一档保留翻页），纵向自己带权重地滚。
-    final longImage = knownAspect != null && LongImageFit.isLong(knownAspect);
-
     Widget viewer = InteractiveViewer(
       transformationController: _controllerFor(index),
       // 长图的平移由 [_panLongImage] 接管：InteractiveViewer 的边界按整块视口算，
@@ -1442,12 +1485,14 @@ class _ProgressiveViewerImage extends StatefulWidget {
     required this.thumbUrl,
     required this.largeUrl,
     required this.fit,
+    this.alignment = Alignment.center,
     this.onResolvedSize,
   });
 
   final String thumbUrl;
   final String largeUrl;
   final BoxFit fit;
+  final AlignmentGeometry alignment;
   final void Function(int width, int height)? onResolvedSize;
 
   @override
@@ -1457,8 +1502,11 @@ class _ProgressiveViewerImage extends StatefulWidget {
 
 class _ProgressiveViewerImageState extends State<_ProgressiveViewerImage> {
   bool _largeLoaded = false;
+  bool _largeSizeResolved = false;
   ImageStream? _stream;
   ImageStreamListener? _listener;
+  ImageStream? _thumbStream;
+  ImageStreamListener? _thumbListener;
 
   @override
   void initState() {
@@ -1468,7 +1516,9 @@ class _ProgressiveViewerImageState extends State<_ProgressiveViewerImage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _resolveNaturalSize();
+    if (!_largeSizeResolved && _stream == null && _thumbStream == null) {
+      _resolveNaturalSize();
+    }
   }
 
   @override
@@ -1477,6 +1527,7 @@ class _ProgressiveViewerImageState extends State<_ProgressiveViewerImage> {
     if (oldWidget.largeUrl != widget.largeUrl ||
         oldWidget.thumbUrl != widget.thumbUrl) {
       _largeLoaded = false;
+      _largeSizeResolved = false;
       _resolveNaturalSize();
     }
   }
@@ -1491,8 +1542,13 @@ class _ProgressiveViewerImageState extends State<_ProgressiveViewerImage> {
     if (_stream != null && _listener != null) {
       _stream!.removeListener(_listener!);
     }
+    if (_thumbStream != null && _thumbListener != null) {
+      _thumbStream!.removeListener(_thumbListener!);
+    }
     _stream = null;
     _listener = null;
+    _thumbStream = null;
+    _thumbListener = null;
   }
 
   Map<String, String>? _headersFor(String url) {
@@ -1507,18 +1563,36 @@ class _ProgressiveViewerImageState extends State<_ProgressiveViewerImage> {
 
   void _resolveNaturalSize() {
     _detachStream();
-    if (widget.onResolvedSize == null || widget.largeUrl.isEmpty) return;
-    final provider = NetworkImage(
-      widget.largeUrl,
-      headers: _headersFor(widget.largeUrl),
-    );
-    final stream = provider.resolve(createLocalImageConfiguration(context));
-    final listener = ImageStreamListener((info, _) {
-      widget.onResolvedSize?.call(info.image.width, info.image.height);
-    }, onError: (_, _) {});
-    stream.addListener(listener);
-    _stream = stream;
-    _listener = listener;
+    if (widget.onResolvedSize == null) return;
+    final config = createLocalImageConfiguration(context);
+    if (widget.largeUrl.isNotEmpty) {
+      final provider = NetworkImage(
+        widget.largeUrl,
+        headers: _headersFor(widget.largeUrl),
+      );
+      final stream = provider.resolve(config);
+      final listener = ImageStreamListener((info, _) {
+        _largeSizeResolved = true;
+        widget.onResolvedSize?.call(info.image.width, info.image.height);
+      }, onError: (_, _) {});
+      stream.addListener(listener);
+      _stream = stream;
+      _listener = listener;
+    }
+    if (widget.thumbUrl.isNotEmpty && widget.thumbUrl != widget.largeUrl) {
+      final provider = HoboNetworkImage(
+        widget.thumbUrl,
+        headers: _headersFor(widget.thumbUrl),
+      );
+      final stream = provider.resolve(config);
+      final listener = ImageStreamListener((info, _) {
+        if (_largeSizeResolved) return;
+        widget.onResolvedSize?.call(info.image.width, info.image.height);
+      }, onError: (_, _) {});
+      stream.addListener(listener);
+      _thumbStream = stream;
+      _thumbListener = listener;
+    }
   }
 
   @override
@@ -1536,12 +1610,14 @@ class _ProgressiveViewerImageState extends State<_ProgressiveViewerImage> {
           RemoteImage(
             url: widget.thumbUrl,
             fit: widget.fit,
+            alignment: widget.alignment,
             placeholderColor: const Color(0xFF111111),
             filterQuality: FilterQuality.medium,
           ),
         Image.network(
           largeUrl,
           fit: widget.fit,
+          alignment: widget.alignment,
           headers: _headersFor(largeUrl),
           filterQuality: FilterQuality.medium,
           gaplessPlayback: true,
@@ -1571,6 +1647,7 @@ class _ProgressiveViewerImageState extends State<_ProgressiveViewerImage> {
               return RemoteImage(
                 url: widget.thumbUrl,
                 fit: widget.fit,
+                alignment: widget.alignment,
                 placeholderColor: const Color(0xFF111111),
                 filterQuality: FilterQuality.medium,
               );
@@ -1602,6 +1679,8 @@ class _ImageHeroShuttle extends StatelessWidget {
     required this.largeUrl,
     required this.thumbUrl,
     required this.sourceCornerRadius,
+    this.longImage = false,
+    this.popStartAlignY = -1.0,
   });
 
   final Animation<double> animation;
@@ -1611,6 +1690,8 @@ class _ImageHeroShuttle extends StatelessWidget {
   final String largeUrl;
   final String thumbUrl;
   final double sourceCornerRadius;
+  final bool longImage;
+  final double popStartAlignY;
 
   @override
   Widget build(BuildContext context) {
@@ -1622,6 +1703,9 @@ class _ImageHeroShuttle extends StatelessWidget {
     final fullChild = flightDirection == HeroFlightDirection.push
         ? toHero.child
         : fromHero.child;
+    final pop = flightDirection == HeroFlightDirection.pop;
+    final popScrolled =
+        longImage && pop && (popStartAlignY - (-1.0)).abs() > 0.01;
 
     return AnimatedBuilder(
       animation: animation,
@@ -1631,19 +1715,40 @@ class _ImageHeroShuttle extends StatelessWidget {
             ? Curves.easeOutCubic.transform(raw)
             : Curves.easeInCubic.transform(raw);
         final radius = lerpDouble(sourceCornerRadius, 0.0, t) ?? 0.0;
+        if (popScrolled) {
+          final alignY = lerpDouble(-1.0, popStartAlignY, t) ?? -1.0;
+          // 保持 ClipRSuperellipse 节点结构稳定，避免圆角跨过 0.1 时卸载重挂内部原图。
+          return ClipRSuperellipse(
+            borderRadius: BorderRadius.circular(radius <= 0.1 ? 0.0 : radius),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                thumbChild,
+                _ProgressiveViewerImage(
+                  thumbUrl: thumbUrl,
+                  largeUrl: largeUrl,
+                  fit: BoxFit.cover,
+                  alignment: Alignment(0, alignY),
+                ),
+              ],
+            ),
+          );
+        }
         if (radius <= 0.1) return child!;
         return ClipRSuperellipse(
           borderRadius: BorderRadius.circular(radius),
           child: child,
         );
       },
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          thumbChild,
-          if (flightDirection == HeroFlightDirection.pop) fullChild,
-        ],
-      ),
+      child: popScrolled
+          ? null
+          : Stack(
+              fit: StackFit.expand,
+              children: [
+                thumbChild,
+                if (pop) fullChild,
+              ],
+            ),
     );
   }
 }

@@ -49,6 +49,138 @@ void main() {
     expect(picHeroTag(pic), 'hobo-pic:https://wx1.sinaimg.cn/orj360/same.jpg');
   });
 
+  Widget wrapHost(Widget home) {
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider.value(value: settings),
+        Provider.value(value: store),
+        ChangeNotifierProvider.value(value: tags),
+        ChangeNotifierProvider.value(value: repo),
+      ],
+      child: PrismApp(
+        theme: hoboTheme(brightness: Brightness.dark, accentArgb: 0),
+        localizationsDelegates: HoboUiLocalizations.delegates,
+        supportedLocales: const [Locale('zh', 'CN')],
+        locale: const Locale('zh', 'CN'),
+        builder: (context, inner) => ViewScope(
+          size: MediaQuery.sizeOf(context),
+          isMobile: true,
+          child: inner ?? const SizedBox.shrink(),
+        ),
+        home: SingleChildScrollView(child: home),
+      ),
+    );
+  }
+
+  Status buildQuotedStatus() {
+    const mainPic = Pic(thumb: '', large: '', width: 800, height: 600);
+    const retweetPic = Pic(thumb: '', large: '', width: 800, height: 600);
+    return Status(
+      id: '500',
+      mid: '500',
+      textHtml: '主贴正文',
+      createdAt: '',
+      source: '',
+      media: const [StatusMedia.pic(mainPic)],
+      retweeted: const Status(
+        id: '600',
+        mid: '600',
+        textHtml: '原博正文',
+        createdAt: '',
+        source: '',
+        media: [StatusMedia.pic(retweetPic)],
+      ),
+    );
+  }
+
+  testWidgets('列表态与详情态的 Hero tag 互不相交，详情页点图仍可衔接看图页', (tester) async {
+    final status = buildQuotedStatus();
+
+    await tester.pumpWidget(
+      wrapHost(
+        StatusCard(status: status, detail: false, showActions: false),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final listTags = tester
+        .widgetList<Hero>(find.byType(Hero))
+        .map((hero) => hero.tag)
+        .toSet();
+    expect(listTags.length, 2, reason: '主贴与转发原博各应有一张图的 Hero');
+
+    await tester.pumpWidget(
+      wrapHost(
+        StatusCard(status: status, detail: true, showActions: false),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final detailTags = tester
+        .widgetList<Hero>(find.byType(Hero))
+        .map((hero) => hero.tag)
+        .toSet();
+    expect(detailTags.length, 2, reason: '主贴与转发原博各应有一张图的 Hero');
+    expect(listTags.intersection(detailTags), isEmpty);
+
+    List<Pic>? tappedPics;
+    await tester.pumpWidget(
+      wrapHost(
+        StatusCard(
+          status: status,
+          detail: true,
+          showActions: false,
+          onImage: (pics, index) => tappedPics = pics,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final renderedDetailTags = tester
+        .widgetList<Hero>(find.byType(Hero))
+        .map((hero) => hero.tag)
+        .toSet();
+    await tester.tap(find.byType(Hero).first);
+    await tester.pumpAndSettle();
+
+    expect(tappedPics, isNotNull);
+    expect(tappedPics, isNotEmpty);
+    for (final pic in tappedPics!) {
+      expect(renderedDetailTags, contains(picHeroTag(pic)));
+    }
+  });
+
+  testWidgets('独立转发块在列表态与详情态的 Hero tag 互不相交', (tester) async {
+    const quoted = Status(
+      id: '600',
+      mid: '600',
+      textHtml: '原博正文',
+      createdAt: '',
+      source: '',
+      media: [
+        StatusMedia.pic(Pic(thumb: '', large: '', width: 800, height: 600)),
+      ],
+    );
+
+    await tester.pumpWidget(
+      wrapHost(RetweetBlock(status: quoted, detail: false)),
+    );
+    await tester.pumpAndSettle();
+    final listTags = tester
+        .widgetList<Hero>(find.byType(Hero))
+        .map((hero) => hero.tag)
+        .toSet();
+    expect(listTags, isNotEmpty);
+
+    await tester.pumpWidget(
+      wrapHost(RetweetBlock(status: quoted, detail: true)),
+    );
+    await tester.pumpAndSettle();
+    final detailTags = tester
+        .widgetList<Hero>(find.byType(Hero))
+        .map((hero) => hero.tag)
+        .toSet();
+    expect(detailTags, isNotEmpty);
+    expect(listTags.intersection(detailTags), isEmpty);
+  });
+
   testWidgets('看图页走半透明路由展开，支持垂直下拉关闭与短拉回弹', (tester) async {
     const pics = [
       Pic(thumb: '', large: '', width: 800, height: 600, heroTag: 'test-pic-0'),

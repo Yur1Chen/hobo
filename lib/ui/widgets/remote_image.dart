@@ -15,6 +15,7 @@ class RemoteImage extends StatelessWidget {
     this.width,
     this.height,
     this.fit = BoxFit.cover,
+    this.alignment = Alignment.center,
     this.radius = 0,
     this.placeholderColor,
     this.filterQuality = FilterQuality.low,
@@ -25,6 +26,7 @@ class RemoteImage extends StatelessWidget {
   final double? width;
   final double? height;
   final BoxFit fit;
+  final AlignmentGeometry alignment;
   final double radius;
   final Color? placeholderColor;
   final FilterQuality filterQuality;
@@ -66,6 +68,7 @@ class RemoteImage extends StatelessWidget {
         width: width,
         height: height,
         fit: fit,
+        alignment: alignment,
         filterQuality: filterQuality,
         gaplessPlayback: true,
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {

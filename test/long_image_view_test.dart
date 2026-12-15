@@ -11,6 +11,8 @@ import 'package:hobo/ui/localizations.dart';
 import 'package:hobo/ui/pages/image_viewer_page.dart';
 import 'package:hobo/ui/routes.dart';
 import 'package:hobo/ui/theme.dart';
+import 'package:hobo/ui/widgets/remote_image.dart';
+import 'package:hobo/ui/widgets/status_card.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -53,32 +55,38 @@ void main() {
     if (tmp.existsSync()) tmp.deleteSync(recursive: true);
   });
 
+  Widget host(Widget home) {
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider.value(value: settings),
+        Provider.value(value: store),
+        ChangeNotifierProvider.value(value: tags),
+        ChangeNotifierProvider.value(value: repo),
+      ],
+      child: PrismApp(
+        theme: hoboTheme(brightness: Brightness.dark, accentArgb: 0),
+        localizationsDelegates: HoboUiLocalizations.delegates,
+        supportedLocales: const [Locale('zh', 'CN')],
+        locale: const Locale('zh', 'CN'),
+        builder: (context, inner) => ViewScope(
+          size: MediaQuery.sizeOf(context),
+          isMobile: true,
+          child: inner ?? const SizedBox.shrink(),
+        ),
+        home: home,
+      ),
+    );
+  }
+
   /// 起一个 PrismApp，点一下按钮进看图页。
   Future<void> openViewer(WidgetTester tester, List<Pic> pics) async {
     await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider.value(value: settings),
-          Provider.value(value: store),
-          ChangeNotifierProvider.value(value: tags),
-          ChangeNotifierProvider.value(value: repo),
-        ],
-        child: PrismApp(
-          theme: hoboTheme(brightness: Brightness.dark, accentArgb: 0),
-          localizationsDelegates: HoboUiLocalizations.delegates,
-          supportedLocales: const [Locale('zh', 'CN')],
-          locale: const Locale('zh', 'CN'),
-          builder: (context, inner) => ViewScope(
-            size: MediaQuery.sizeOf(context),
-            isMobile: true,
-            child: inner ?? const SizedBox.shrink(),
-          ),
-          home: Builder(
-            builder: (context) => Center(
-              child: GestureDetector(
-                onTap: () => openImages(context, pics: pics),
-                child: const Text('打开图片'),
-              ),
+      host(
+        Builder(
+          builder: (context) => Center(
+            child: GestureDetector(
+              onTap: () => openImages(context, pics: pics),
+              child: const Text('打开图片'),
             ),
           ),
         ),
@@ -162,6 +170,74 @@ void main() {
         closeTo(400 * (1 - scale) / 2, 0.001),
       );
     });
+
+    test('Pic.isLong 与 LongImageFit.isLong 保持一致', () {
+      const cases = [
+        (1000, 5000, true),
+        (1000, 2000, true),
+        (1080, 1920, false),
+        (0, 0, false),
+      ];
+      for (final (w, h, expected) in cases) {
+        final pic = Pic(thumb: '', large: '', width: w, height: h);
+        expect(pic.isLong, expected, reason: '$w×$h');
+        expect(
+          pic.isLong,
+          w > 0 && h > 0 && LongImageFit.isLong(w / h),
+          reason: '$w×$h 应与 LongImageFit.isLong 一致',
+        );
+      }
+    });
+
+    test('clampHeroRect 把超屏长图矩形裁剪进视口', () {
+      const viewport = Size(400, 800);
+      expect(
+        LongImageFit.clampHeroRect(
+          const Rect.fromLTWH(0, 0, 400, 2000),
+          viewport,
+        ),
+        const Rect.fromLTWH(0, 0, 400, 800),
+      );
+      expect(
+        LongImageFit.clampHeroRect(
+          const Rect.fromLTWH(0, -600, 400, 2000),
+          viewport,
+        ),
+        const Rect.fromLTWH(0, 0, 400, 800),
+      );
+      expect(
+        LongImageFit.clampHeroRect(
+          const Rect.fromLTWH(0, 100, 400, 300),
+          viewport,
+        ),
+        const Rect.fromLTWH(0, 100, 400, 300),
+      );
+    });
+
+    test('visibleAlignmentY 跟随长图当前滚动位置', () {
+      const viewport = Size(400, 800);
+      expect(
+        LongImageFit.visibleAlignmentY(
+          const Rect.fromLTWH(0, 0, 400, 2000),
+          viewport,
+        ),
+        closeTo(-1.0, 0.001),
+      );
+      expect(
+        LongImageFit.visibleAlignmentY(
+          const Rect.fromLTWH(0, -600, 400, 2000),
+          viewport,
+        ),
+        closeTo(0.0, 0.001),
+      );
+      expect(
+        LongImageFit.visibleAlignmentY(
+          const Rect.fromLTWH(0, -1200, 400, 2000),
+          viewport,
+        ),
+        closeTo(1.0, 0.001),
+      );
+    });
   });
 
   testWidgets('长图打开即放大到可读比例，上下拖动按权重平移', (tester) async {
@@ -225,5 +301,125 @@ void main() {
       closeTo(1, 0.001),
     );
     expect(viewer.maxScale, LongImageFit.defaultMaxScale);
+  });
+
+  testWidgets('卡片长图缩略图顶对齐，普通图居中', (tester) async {
+    const singleLong = Pic(
+      thumb: '',
+      large: '',
+      width: 1000,
+      height: 5000,
+      heroTag: 'single-long',
+    );
+    const singleNormal = Pic(
+      thumb: '',
+      large: '',
+      width: 1000,
+      height: 750,
+      heroTag: 'single-normal',
+    );
+
+    await tester.pumpWidget(
+      host(
+        const Center(
+          child: SizedBox(
+            width: 360,
+            child: PicGrid(pics: [singleLong]),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    var images = tester
+        .widgetList<RemoteImage>(find.byType(RemoteImage))
+        .toList();
+    expect(images, hasLength(1));
+    expect(images.single.alignment, Alignment.topCenter);
+
+    await tester.pumpWidget(
+      host(
+        const Center(
+          child: SizedBox(
+            width: 360,
+            child: PicGrid(pics: [singleNormal]),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    images = tester.widgetList<RemoteImage>(find.byType(RemoteImage)).toList();
+    expect(images, hasLength(1));
+    expect(images.single.alignment, Alignment.center);
+
+    await tester.pumpWidget(
+      host(
+        const Center(
+          child: SizedBox(
+            width: 360,
+            child: PicGrid(pics: [singleLong, singleNormal]),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    images = tester.widgetList<RemoteImage>(find.byType(RemoteImage)).toList();
+    expect(images, hasLength(2));
+    expect(images[0].alignment, Alignment.topCenter);
+    expect(images[1].alignment, Alignment.center);
+  });
+
+  testWidgets('长图从卡片缩略图展开时 Hero 目标夹在视口内，落位顶对齐', (tester) async {
+    const longPic = Pic(
+      thumb: '',
+      large: '',
+      width: 1000,
+      height: 5000,
+      heroTag: 'long-pic-flight',
+    );
+    await tester.pumpWidget(
+      host(
+        Builder(
+          builder: (context) => Center(
+            child: SizedBox(
+              width: 360,
+              child: PicGrid(
+                pics: const [longPic],
+                onOpen: (pics, index) =>
+                    openImages(context, pics: pics, index: index),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(Hero).first);
+    await tester.pumpAndSettle();
+    expect(find.byType(ImageViewerPage), findsOneWidget);
+
+    final viewerHero = tester.widget<Hero>(
+      find
+          .descendant(
+            of: find.byType(ImageViewerPage),
+            matching: find.byWidgetPredicate(
+              (widget) => widget is Hero && widget.tag == picHeroTag(longPic),
+            ),
+          )
+          .first,
+    );
+    const viewport = Size(800, 600);
+    final tween = viewerHero.createRectTween!(
+      const Rect.fromLTWH(260, 100, 120, 160),
+      const Rect.fromLTWH(0, 0, 800, 4000),
+    );
+    expect(tween.end!.height, lessThanOrEqualTo(viewport.height));
+    expect(tween.end, const Rect.fromLTWH(0, 0, 800, 600));
+
+    final viewer = viewerOf(tester);
+    final matrix = viewer.transformationController!.value;
+    final readable = LongImageFit.readableScale(1000 / 5000, viewport);
+    expect(_scale(matrix), closeTo(readable, 0.01));
+    expect(_translationY(matrix), closeTo(0, 0.01));
   });
 }

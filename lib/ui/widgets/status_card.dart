@@ -28,10 +28,26 @@ String picHeroTag(Pic pic) => pic.heroTag.isNotEmpty
     ? pic.heroTag
     : hoboPicHeroTag(pic.thumb.isNotEmpty ? pic.thumb : pic.large);
 
-RectTween _linearPicRectTween(Rect? begin, Rect? end) =>
-    RectTween(begin: begin, end: end);
+/// 长图（或放大态图片）在看图页中的 Hero 矩形可能远高于屏幕；
+/// 展开/收起时把超屏矩形裁剪到可视视口内，避免穿梭层往屏外猛拉几千像素。
+Rect clampLongHeroRect(Rect rect, Size viewport) {
+  if (viewport.isEmpty || rect.height <= viewport.height + 1.0) return rect;
+  final clipped = rect.intersect(Offset.zero & viewport);
+  return clipped.isEmpty ? rect : clipped;
+}
+
+/// 优先取当前 Navigator 的可视尺寸（与 Flutter Hero 坐标系一致，平板分栏下也能
+/// 准确对齐右栏视口），拿不到时再退回整个窗口尺寸。
+Size _heroViewportOf(BuildContext context) {
+  final box = Navigator.maybeOf(context)?.context.findRenderObject();
+  if (box is RenderBox && box.hasSize && !box.size.isEmpty) return box.size;
+  return MediaQuery.sizeOf(context);
+}
 
 /// 卡片缩略图 Hero 的穿梭层：让穿梭层和两端缩略图用同一档圆角。
+///
+/// 收起（pop）时目的地 Hero 的穿梭层优先于来源 Hero；若来源页（看图页）自带
+/// 穿梭层，就交给它负责，避免这里的简化圆角层盖掉看图页的超椭圆与滚动对齐动画。
 Widget _picFlightShuttle(
   BuildContext flightContext,
   Animation<double> animation,
@@ -44,6 +60,17 @@ Widget _picFlightShuttle(
               ? toHeroContext.widget
               : fromHeroContext.widget)
           as Hero;
+  if (flightDirection == HeroFlightDirection.pop &&
+      hero.flightShuttleBuilder != null &&
+      hero.flightShuttleBuilder != _picFlightShuttle) {
+    return hero.flightShuttleBuilder!(
+      flightContext,
+      animation,
+      flightDirection,
+      fromHeroContext,
+      toHeroContext,
+    );
+  }
   return ClipRRect(
     borderRadius: BorderRadius.circular(AppCorner.md),
     child: hero.child,
@@ -242,7 +269,11 @@ class StatusCard extends StatelessWidget {
         const SizedBox(height: 10),
         StatusMediaView(
           media: status.media,
-          heroScope: status.id.isNotEmpty ? 's:${status.id}' : null,
+          // 列表态与详情态用不同 scope：跨页推进 DetailPage 时不触发图片 Hero 飞行，
+          // 而点图进入 ImageViewerRoute 时仍能按 picHeroTag 匹配衔接。
+          heroScope: status.id.isNotEmpty
+              ? '${detail ? 'd' : 's'}:${status.id}'
+              : null,
           collapseOverflow: !detail,
           onImage: onImage,
           onLongPressImage: onLongPressImage,
@@ -292,7 +323,8 @@ class StatusCard extends StatelessWidget {
           else
             RetweetBlock(
               status: status.retweeted!,
-              heroScope: 'rt:${status.id}:${status.retweeted!.id}',
+              heroScope:
+                  '${detail ? 'drt' : 'rt'}:${status.id}:${status.retweeted!.id}',
               promoted: promoteOrigin,
               detail: detail,
               collapseOverflow: !detail,
@@ -1188,13 +1220,19 @@ class _SinglePic extends StatelessWidget {
       width: width,
       maxCacheWidth: isTallLong ? 480 : 1080,
       fit: BoxFit.cover,
+      alignment: pic.isLong ? Alignment.topCenter : Alignment.center,
       filterQuality: FilterQuality.low,
       placeholderColor: context.colorScheme.surfaceContainerHighest,
     );
     if (hero) {
       image = Hero(
         tag: picHeroTag(pic),
-        createRectTween: _linearPicRectTween,
+        createRectTween: (begin, end) => RectTween(
+          begin: begin == null
+              ? null
+              : clampLongHeroRect(begin, _heroViewportOf(context)),
+          end: end,
+        ),
         flightShuttleBuilder: _picFlightShuttle,
         child: image,
       );
@@ -1284,12 +1322,18 @@ class _PicTile extends StatelessWidget {
       height: null,
       maxCacheWidth: isTallLong ? 360 : 720,
       fit: BoxFit.cover,
+      alignment: pic.isLong ? Alignment.topCenter : Alignment.center,
       placeholderColor: context.colorScheme.surfaceContainerHighest,
     );
     if (hero) {
       image = Hero(
         tag: picHeroTag(pic),
-        createRectTween: _linearPicRectTween,
+        createRectTween: (begin, end) => RectTween(
+          begin: begin == null
+              ? null
+              : clampLongHeroRect(begin, _heroViewportOf(context)),
+          end: end,
+        ),
         flightShuttleBuilder: _picFlightShuttle,
         child: image,
       );
@@ -2095,7 +2139,9 @@ class _RetweetBlockState extends State<RetweetBlock> {
                   media: status.media,
                   heroScope:
                       widget.heroScope ??
-                      (status.id.isNotEmpty ? 'rt:${status.id}' : null),
+                      (status.id.isNotEmpty
+                          ? '${widget.detail ? 'drt' : 'rt'}:${status.id}'
+                          : null),
                   collapseOverflow: widget.collapseOverflow,
                   onImage: widget.onImage,
                   onLongPressImage: widget.onLongPressImage,
