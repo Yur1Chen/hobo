@@ -44,13 +44,20 @@ class _FakeRepo extends Repo {
   @override
   Future<List<User>> warmFollowedUsers({bool force = false}) async => const [];
 
+  int searchCalls = 0;
+  String lastQuery = '';
+
   @override
   Future<FeedPage> search(
     String query, {
     int page = 1,
     bool force = true,
     SearchSort sort = SearchSort.comprehensive,
-  }) async => const FeedPage([], null);
+  }) async {
+    searchCalls++;
+    lastQuery = query;
+    return const FeedPage([], null);
+  }
 
   @override
   Future<List<TopicItem>> searchTopics(
@@ -110,48 +117,101 @@ void main() {
     ),
   );
 
-  testWidgets('点热搜另起一页，系统返回回得掉发现页', (tester) async {
-    await tester.pumpWidget(host(const SearchPage(showBack: false)));
+  testWidgets('点热搜在发现页内展示结果，系统返回退回搜索落地页', (tester) async {
+    final controller = SearchPageController();
+    await tester.pumpWidget(
+      host(SearchPage(showBack: false, controller: controller)),
+    );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.textContaining('测试热搜一号'));
-    await tester.pumpAndSettle();
-
-    // 发现页还在栈里（被搜索页盖住，默认 finder 会跳过 offstage），搜索页压在它上面。
-    expect(find.byType(SearchPage, skipOffstage: false), findsNWidgets(2));
-
-    final handled = await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
-
-    expect(handled, isTrue, reason: '系统返回应该被搜索页吃掉，而不是交给系统退出 App');
-    expect(find.byType(SearchPage), findsOneWidget);
-    expect(find.text('1. 测试热搜一号'), findsOneWidget);
-  });
-
-  testWidgets('结果页清空输入直接回到发现页，不再叠第二张发现页', (tester) async {
-    await tester.pumpWidget(host(const SearchPage(showBack: false)));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.textContaining('测试热搜一号'));
-    await tester.pumpAndSettle();
-    expect(find.byType(SearchPage, skipOffstage: false), findsNWidgets(2));
-    expect(find.byTooltip('清空搜索'), findsNothing);
-
-    await tester.enterText(find.byType(TextField), '');
+    await tester.tap(find.text('1. 测试热搜一号'));
     await tester.pumpAndSettle();
 
     expect(find.byType(SearchPage, skipOffstage: false), findsOneWidget);
+    expect(find.byTooltip('返回'), findsOneWidget);
+    expect(controller.handleBack(), isTrue);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SearchPage), findsOneWidget);
+    expect(find.byTooltip('返回'), findsNothing);
+    expect(find.text('1. 测试热搜一号'), findsOneWidget);
+    expect(controller.handleBack(), isFalse);
+
+    await tester.tap(find.text('1. 测试热搜一号'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    expect(find.text('1. 测试热搜一号'), findsOneWidget);
+    expect(find.byTooltip('返回'), findsNothing);
+  });
+
+  testWidgets('叉号只清空文本并留在结果页，返回键才退出结果页', (tester) async {
+    await tester.pumpWidget(host(const SearchPage(showBack: false)));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.textContaining('测试热搜一号'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchPage, skipOffstage: false), findsOneWidget);
+    expect(find.byTooltip('返回'), findsOneWidget);
+    expect(find.byTooltip('清空搜索'), findsOneWidget);
+    expect(find.text('综合'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SearchPage, skipOffstage: false), findsOneWidget);
+    expect(find.byType(SearchPage), findsOneWidget);
+    // 叉号后仍停在结果页：标签页和旧结果不动，只清空输入框。
+    expect(find.byTooltip('返回'), findsOneWidget);
+    expect(find.text('综合'), findsOneWidget);
+    expect(find.text('用户'), findsOneWidget);
+    expect(find.text('话题'), findsOneWidget);
+    expect(find.text('没有找到「测试热搜一号」'), findsOneWidget);
+    // 搜索按钮因空文本禁用，输入框保持聚焦。
+    expect(find.widgetWithText(TextButton, '搜索'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, '搜索'))
+          .onPressed,
+      isNull,
+    );
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      isEmpty,
+    );
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+      isTrue,
+    );
+    expect(find.text('1. 测试热搜一号'), findsNothing);
+
+    // 返回键退出结果页，回到无返回键的发现落地页。
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('返回'), findsNothing);
+    expect(find.widgetWithText(TextButton, '搜索'), findsNothing);
+    expect(find.text('综合'), findsNothing);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+      isFalse,
+    );
     expect(find.text('1. 测试热搜一号'), findsOneWidget);
   });
 
-  testWidgets('带返回键的搜索页胶囊相对整页左右对称', (tester) async {
+  testWidgets('结果页搜索框铺满返回键与搜索按钮之间，不再硬凑居中', (tester) async {
     await tester.pumpWidget(host(const SearchPage(initialQuery: '测试')));
     await tester.pumpAndSettle();
 
     final pageWidth = tester.getSize(find.byType(SearchPage)).width;
     final field = tester.getRect(find.byType(SearchField));
-    expect(field.center.dx, closeTo(pageWidth / 2, 0.5));
-    expect(field.left, closeTo(pageWidth - field.right, 0.5));
+    final action = tester.getRect(find.widgetWithText(TextButton, '搜索'));
+
+    expect(field.left, lessThan(60));
+    expect(field.right, lessThanOrEqualTo(action.left));
+    expect(action.right, greaterThan(pageWidth - 56));
+    expect(field.width, greaterThan(pageWidth * 0.8));
+    expect(field.height, greaterThanOrEqualTo(44));
+    expect(action.height, greaterThanOrEqualTo(44));
   });
 
   testWidgets('发现页有输入时才显示真正的清空按钮', (tester) async {
@@ -173,16 +233,81 @@ void main() {
     expect(find.text('1. 测试热搜一号'), findsOneWidget);
   });
 
-  testWidgets('搜索结果页清空输入后加载热搜，不会卡在转圈', (tester) async {
+  testWidgets('结果页清空输入后留在结果页，不切换页面也不卡在转圈', (tester) async {
     await tester.pumpWidget(host(const SearchPage(initialQuery: '测试')));
     await tester.pumpAndSettle();
 
-    expect(find.byTooltip('清空搜索'), findsNothing);
+    expect(find.byTooltip('清空搜索'), findsOneWidget);
     await tester.enterText(find.byType(TextField), '');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
-    expect(find.text('1. 测试热搜一号'), findsOneWidget);
+    expect(find.text('综合'), findsOneWidget);
+    expect(find.text('1. 测试热搜一号'), findsNothing);
     expect(find.byType(ActivityIndicator), findsNothing);
+    expect(find.byTooltip('返回'), findsOneWidget);
+  });
+
+  testWidgets('发现页输入后出现搜索按钮，点击提交进入结果页', (tester) async {
+    await tester.pumpWidget(host(const SearchPage(showBack: false)));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(TextButton, '搜索'), findsNothing);
+    await tester.enterText(find.byType(TextField), '测试');
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextButton, '搜索'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TextButton, '搜索'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SearchPage, skipOffstage: false), findsOneWidget);
+    expect(find.byTooltip('返回'), findsOneWidget);
+    expect(repo.lastQuery, '测试');
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '测试',
+    );
+  });
+
+  testWidgets('结果页清空后可直接输入新关键词并搜索', (tester) async {
+    await tester.pumpWidget(host(const SearchPage(showBack: false)));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), '旧词');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, '搜索'));
+    await tester.pumpAndSettle();
+    expect(repo.lastQuery, '旧词');
+    expect(find.byTooltip('返回'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('返回'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+      isTrue,
+    );
+
+    await tester.enterText(find.byType(TextField), '新词');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, '搜索'));
+    await tester.pumpAndSettle();
+    expect(repo.lastQuery, '新词');
+    expect(repo.searchCalls, 2);
+    expect(find.byTooltip('返回'), findsOneWidget);
+  });
+
+  testWidgets('结果页修改关键词后点搜索会重新发起搜索', (tester) async {
+    await tester.pumpWidget(host(const SearchPage(initialQuery: '初词')));
+    await tester.pumpAndSettle();
+    expect(repo.searchCalls, 1);
+
+    await tester.enterText(find.byType(TextField), '新词');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(TextButton, '搜索'));
+    await tester.pumpAndSettle();
+
+    expect(repo.searchCalls, 2);
+    expect(repo.lastQuery, '新词');
   });
 }

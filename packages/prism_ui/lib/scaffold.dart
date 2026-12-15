@@ -568,6 +568,7 @@ class AppBar extends StatelessWidget {
   const AppBar({
     super.key,
     this.leading,
+    this.leadingWidth,
     this.title,
     this.actions = const [],
     this.centerTitle = false,
@@ -581,6 +582,7 @@ class AppBar extends StatelessWidget {
   static const _maxTitleTextScale = 1.34;
 
   final Widget? leading;
+  final double? leadingWidth;
   final Widget? title;
   final List<Widget> actions;
   final bool centerTitle;
@@ -639,7 +641,7 @@ class AppBar extends StatelessWidget {
           ? null
           : ConstrainedBox(
               constraints: BoxConstraints.tightFor(
-                width: appBarLeadingWidth(compact),
+                width: leadingWidth ?? appBarLeadingWidth(compact),
               ),
               child: leading,
             ),

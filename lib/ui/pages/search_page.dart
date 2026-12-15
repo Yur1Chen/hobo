@@ -23,12 +23,25 @@ import '../widgets/user_list.dart';
 
 enum _SearchMode { feed, users, topics }
 
+/// 让外壳的系统返回键先询问发现页是否处于搜索态，是则退回搜索落地页。
+class SearchPageController {
+  bool Function()? onBack;
+
+  bool handleBack() => onBack?.call() ?? false;
+}
+
 /// 发现页：搜索、热搜榜、搜索历史。
 class SearchPage extends StatefulWidget {
-  const SearchPage({super.key, this.initialQuery = '', this.showBack = true});
+  const SearchPage({
+    super.key,
+    this.initialQuery = '',
+    this.showBack = true,
+    this.controller,
+  });
 
   final String initialQuery;
   final bool showBack;
+  final SearchPageController? controller;
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -52,6 +65,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
 
   String _query = '';
   String _draft = '';
+  bool _searchActive = false;
   bool _updatingInput = false;
   int _suggestSeq = 0;
   _SearchMode _mode = _SearchMode.feed;
@@ -70,6 +84,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    widget.controller?.onBack = _handleSystemBack;
     _draft = widget.initialQuery.trim();
     _loadingHot = widget.initialQuery.isEmpty;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -85,7 +100,21 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   }
 
   @override
+  void didUpdateWidget(covariant SearchPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      if (oldWidget.controller?.onBack == _handleSystemBack) {
+        oldWidget.controller!.onBack = null;
+      }
+      widget.controller?.onBack = _handleSystemBack;
+    }
+  }
+
+  @override
   void dispose() {
+    if (widget.controller?.onBack == _handleSystemBack) {
+      widget.controller!.onBack = null;
+    }
     _debounce?.cancel();
     _input.dispose();
     _focus.dispose();
@@ -93,6 +122,36 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     _feed?.dispose();
     _users?.dispose();
     super.dispose();
+  }
+
+  bool _handleSystemBack() {
+    if (widget.showBack) return false;
+    return _exitSearchFlow();
+  }
+
+  /// 发现页的返回键：退出当前搜索态回到落地页，不产生/退回额外路由层。
+  bool _exitSearchFlow() {
+    final active =
+        _searchActive ||
+        _draft.isNotEmpty ||
+        _query.isNotEmpty ||
+        _input.text.isNotEmpty;
+    if (!active) return false;
+    _debounce?.cancel();
+    _suggestSeq++;
+    _updatingInput = true;
+    _input.clear();
+    _updatingInput = false;
+    _focus.unfocus();
+    setState(() {
+      _searchActive = false;
+      _draft = '';
+      _query = '';
+      _suggestions = const [];
+      _followedCandidates = const [];
+    });
+    if (_hot.isEmpty && !_loadingHot) _loadHot();
+    return true;
   }
 
   /// 横滑经过哪一格就先挂上哪一格，松手落格时内容已经在了。
@@ -110,30 +169,34 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     _debounce?.cancel();
     final seq = ++_suggestSeq;
     if (text.isEmpty) {
-      // 从发现页热搜/历史点进来的搜索结果页是压在发现页上的一层：
-      // 清空输入直接退回下面那张发现页，别在原地再叠一张一模一样的发现页。
-      if (widget.showBack && widget.initialQuery.isNotEmpty) {
-        final navigator = Navigator.maybeOf(context);
-        if (navigator != null && navigator.canPop()) {
-          navigator.pop();
-          return;
-        }
-      }
       setState(() {
         _draft = '';
-        _query = '';
+        _suggestions = const [];
+        _followedCandidates = const [];
+        if (!_searchActive) _query = '';
+      });
+      // 叉号只负责清空文本：结果态仍留在结果页（标签与旧结果不动），保持聚焦
+      // 可直接输入新词再搜索；退出搜索态由返回键负责。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focus.requestFocus();
+      });
+      if (!_searchActive && _hot.isEmpty && !_loadingHot) _loadHot();
+      return;
+    }
+    if (_searchActive) {
+      // 结果页上改关键词时保持结果页布局与当前结果，直到点「搜索」才刷新。
+      setState(() {
+        _draft = text;
         _suggestions = const [];
         _followedCandidates = const [];
       });
-      if (_hot.isEmpty && !_loadingHot) _loadHot();
       return;
     }
     final repo = context.read<Repo>();
     final localFollowed = repo.matchFollowedUsersLocally(text);
     setState(() {
       _draft = text;
-      // 编辑关键词时回到候选项视图，随时能看到已关注博主推荐与关键词联想。
-      _query = '';
+      // 落地页输入时展示候选项视图，随时能看到已关注博主推荐与关键词联想。
       _suggestions = const [];
       _followedCandidates = localFollowed;
     });
@@ -183,14 +246,8 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   void _submit(String text) {
     final query = text.trim();
     if (query.isEmpty) return;
-    // 发现页是底栏的一级页面，自己没有路由可退：点热搜就另起一页搜索，
-    // 返回时才回得到发现页，而不是把整个 App 退掉。
-    if (!widget.showBack) {
-      _focus.unfocus();
-      context.read<Settings>().pushSearchHistory(query);
-      openSearch(context, query: query);
-      return;
-    }
+    // 搜索在当前页切到结果态：结果页不再是压在发现页上的第二层路由，
+    // 清空输入/返回都只是同一页内的状态切换。
     _debounce?.cancel();
     _suggestSeq++;
     _updatingInput = true;
@@ -203,6 +260,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     _feed?.dispose();
     _users?.dispose();
     setState(() {
+      _searchActive = true;
       _query = query;
       _draft = query;
       _suggestions = const [];
@@ -271,67 +329,22 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = context.colorScheme;
-    final dark = scheme.brightness == Brightness.dark;
-    final searchFill = dark
-        ? scheme.surfaceContainerHigh
-        : const Color(0xFFFFFFFF);
-    // 不要题头：搜索框直接占顶栏这一行，给足胶囊底色与细描边让可点区域一目了然。
-    final searchCapsule = DecoratedBox(
-      decoration: ShapeDecoration(
-        color: searchFill,
-        shape: AppShape.full.copyWith(
-          side: BorderSide(
-            color: scheme.outlineVariant.withValues(
-              alpha: dark ? 0.36 : 0.65,
-            ),
-            width: 0.7,
-          ),
-        ),
-        shadows: dark
-            ? null
-            : const [
-                BoxShadow(
-                  color: Color(0x0A000000),
-                  blurRadius: 8,
-                  offset: Offset(0, 1),
-                ),
-              ],
-      ),
-      child: SearchField(
+    final showBack = widget.showBack || _searchActive;
+    return PrismScaffold(
+      bar: _SearchTopBar(
         controller: _input,
         focusNode: _focus,
-        height: 40,
-        fill: searchFill,
         hintText: '搜索微博、用户、话题',
-        // 带返回键的搜索页不再放右侧清除按钮，避免和回退箭头重复。
-        showClear: !widget.showBack,
-        onSubmitted: () => _submit(_input.text),
-        onChanged: (_) {},
-      ),
-    );
-    final leadingWidth = widget.showBack
-        ? appBarLeadingWidth(isCompactBar(context, ViewScope.isMobileOf(context)))
-        : 0.0;
-    return PrismScaffold(
-      bar: HoboAppBar(
-        leading: widget.showBack ? const HoboBackButton() : null,
-        // 返回键占掉左侧 leadingWidth，右侧同步留出等宽空白，让胶囊在整页中居中对称。
-        title: widget.showBack
-            ? Padding(
-                padding: EdgeInsetsDirectional.only(end: leadingWidth),
-                child: searchCapsule,
-              )
-            : searchCapsule,
-        titleSpacing: widget.showBack ? 4 : 16,
-        toolbarHeight: 56,
+        showBack: showBack,
+        onBack: widget.showBack ? null : () => _exitSearchFlow(),
+        onSearch: () => _submit(_input.text),
       ),
       body: _buildBody(),
     );
   }
 
   Widget _buildBody() {
-    if (_query.isEmpty) {
+    if (!_searchActive) {
       return _draft.isNotEmpty ? _buildCandidates() : _buildDiscover();
     }
     return Column(
@@ -379,8 +392,13 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         if (feed == null) return const SizedBox.shrink();
         return StatusList(
           controller: feed,
-          padding: EdgeInsets.fromLTRB(16, 0, 16, 24),
-          dockInset: false,
+          padding: EdgeInsets.fromLTRB(
+            16,
+            0,
+            16,
+            widget.showBack ? 24 : pageBottomInset(context),
+          ),
+          dockInset: !widget.showBack,
           emptyTitle: '没有找到「$_query」',
           onOpenStatus: (status) => openStatus(context, status),
           onOpenUser: (user) => openUser(context, user),
@@ -713,6 +731,173 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         pageBottomInset(context),
       ),
       children: children,
+    );
+  }
+}
+
+/// 统一搜索头部：发现页与结果页共用一条胶囊，结果页返回键占 48dp，
+/// 右侧跟「搜索」操作；胶囊自适应占满剩余宽度，不再用对称留白硬凑居中。
+class _SearchTopBar extends StatefulWidget implements PreferredSizeWidget {
+  const _SearchTopBar({
+    required this.controller,
+    required this.focusNode,
+    required this.hintText,
+    required this.showBack,
+    required this.onSearch,
+    this.onBack,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final String hintText;
+  final bool showBack;
+  final VoidCallback onSearch;
+  final VoidCallback? onBack;
+
+  @override
+  Size get preferredSize => const Size.fromHeight(56);
+
+  @override
+  State<_SearchTopBar> createState() => _SearchTopBarState();
+}
+
+class _SearchTopBarState extends State<_SearchTopBar> {
+  late Listenable _fieldChanges = Listenable.merge([
+    widget.controller,
+    widget.focusNode,
+  ]);
+
+  @override
+  void didUpdateWidget(covariant _SearchTopBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller ||
+        oldWidget.focusNode != widget.focusNode) {
+      _fieldChanges = Listenable.merge([widget.controller, widget.focusNode]);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return HoboAppBar(
+      leading: widget.showBack
+          ? HoboBackButton(onPressed: widget.onBack)
+          : null,
+      leadingWidth: widget.showBack ? 48 : null,
+      titleSpacing: widget.showBack ? 4 : 16,
+      toolbarHeight: 56,
+      title: ListenableBuilder(
+        listenable: _fieldChanges,
+        builder: (context, _) => _buildTitleRow(context),
+      ),
+    );
+  }
+
+  Widget _buildTitleRow(BuildContext context) {
+    final scheme = context.colorScheme;
+    final dark = scheme.brightness == Brightness.dark;
+    final hasText = widget.controller.text.trim().isNotEmpty;
+    final focused = widget.focusNode.hasFocus;
+    final showAction = widget.showBack || hasText;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final fill = dark ? scheme.surfaceContainerHigh : const Color(0xFFFFFFFF);
+    final borderColor = focused
+        ? scheme.primary.withValues(alpha: 0.78)
+        : scheme.outlineVariant.withValues(alpha: dark ? 0.36 : 0.65);
+    final capsule = AnimatedContainer(
+      duration: reduceMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 160),
+      curve: Curves.easeOutCubic,
+      height: 44,
+      decoration: BoxDecoration(
+        color: fill,
+        borderRadius: BorderRadius.circular(999),
+        boxShadow: dark
+            ? null
+            : [
+                BoxShadow(
+                  color: focused
+                      ? const Color(0x14000000)
+                      : const Color(0x0A000000),
+                  blurRadius: focused ? 10 : 8,
+                  offset: const Offset(0, 1),
+                ),
+              ],
+      ),
+      foregroundDecoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: borderColor, width: focused ? 1.2 : 0.7),
+      ),
+      child: SearchField(
+        controller: widget.controller,
+        focusNode: widget.focusNode,
+        height: 44,
+        fill: fill,
+        iconColor: focused ? scheme.primary : scheme.onSurfaceVariant,
+        hintText: widget.hintText,
+        showClear: true,
+        onSubmitted: widget.onSearch,
+        onChanged: (_) {},
+      ),
+    );
+    return Padding(
+      padding: EdgeInsets.only(right: widget.showBack ? 8 : 0),
+      child: Row(
+        children: [
+          Expanded(child: capsule),
+          AnimatedSize(
+            duration: reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.centerRight,
+            child: showAction
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(width: 4),
+                      _SearchActionButton(
+                        enabled: hasText,
+                        onPressed: widget.onSearch,
+                      ),
+                    ],
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SearchActionButton extends StatelessWidget {
+  const _SearchActionButton({
+    required this.enabled,
+    required this.onPressed,
+  });
+
+  final bool enabled;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    return TextButton(
+      onPressed: enabled ? onPressed : null,
+      style: const ButtonStyle(
+        padding: EdgeInsets.symmetric(horizontal: 8),
+        minimumSize: Size(44, 44),
+      ),
+      child: Text(
+        '搜索',
+        style: AppTextStyle.subheadline.of(context, emphasized: true).copyWith(
+          fontSize: 15,
+          fontWeight: FontWeight.w600,
+          color: enabled
+              ? scheme.primary
+              : scheme.onSurface.withValues(alpha: 0.38),
+        ),
+      ),
     );
   }
 }

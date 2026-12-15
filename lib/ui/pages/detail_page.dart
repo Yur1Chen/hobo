@@ -5,6 +5,7 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/html_text.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
@@ -84,11 +85,8 @@ class _DetailPageState extends State<DetailPage> {
   int _likePage = 1;
   int _likeRequest = 0;
 
-  bool _looksTruncated(Status? s) {
-    if (s == null) return false;
-    final html = s.textHtml;
-    return html.contains('>全文</a>') || html.endsWith('全文');
-  }
+  bool _looksTruncated(Status? s) =>
+      s != null && isTruncatedWeiboHtml(s.textHtml);
 
   @override
   void initState() {

@@ -224,6 +224,12 @@ List<WeiboSegment> parseWeiboHtml(String html) {
   return result;
 }
 
+/// 接口在长文预览末尾附带指向原博的「全文」链接，据此判断正文是否只是截断预览。
+bool isTruncatedWeiboHtml(String? html) {
+  if (html == null || html.isEmpty) return false;
+  return html.contains('>全文</a>') || html.endsWith('全文');
+}
+
 /// 纯文本：链接只留文字，表情留 alt。
 String stripHtml(String? html) {
   if (html == null || html.trim().isEmpty) return '';

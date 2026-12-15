@@ -1478,6 +1478,22 @@ class Repo extends ChangeNotifier {
         : parsed.copyWith(favorited: favorited);
   }
 
+  /// 长微博完整正文：信息流里的 `text` 可能只是带「全文」链接的截断预览，
+  /// 展开时回源 `/statuses/extend` 取 `longTextContent`。
+  Future<String?> statusFullText(String id, {bool force = false}) async {
+    if (id.isEmpty) return null;
+    final root = await _get(
+      Api.url('https://m.weibo.cn/statuses/extend', {'id': id}),
+      cookie(),
+      force: force,
+    );
+    final data = root.obj('data');
+    final text = firstNonEmpty([
+      data?.str('longTextContent') ?? '',
+      root.str('longTextContent'),
+    ]);
+    return text.isEmpty ? null : text;
+  }
 
   Future<List<EditVersion>> editHistory(String mid, {int page = 1}) async {
     final result = await editHistoryPage(mid, page: page);

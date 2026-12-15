@@ -35,6 +35,9 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
 
   /// 平板双栏右侧那半边的状态：跨栏切换不丢，返回键也先落到它身上。
   final DetailPaneController _detailPane = DetailPaneController();
+
+  /// 发现 Tab 的搜索态：系统返回键先让搜索页退回搜索落地页。
+  final SearchPageController _searchController = SearchPageController();
   bool _autoUpdateTriggered = false;
 
   /// 退出确认对话框开着的时候，连续按返回不再叠第二个。
@@ -231,7 +234,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     final dockAvatar = profileTabAvatar && hasSession ? ownAvatar : '';
     final pages = <Widget>[
       FeedPage(key: ValueKey('feed-$uid')),
-      const SearchPage(showBack: false),
+      SearchPage(showBack: false, controller: _searchController),
       const MessagesPage(),
       hasSession
           ? ProfilePage(key: ValueKey('me-$uid'), showBack: false)
@@ -260,6 +263,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
           _detailPane.handleBack();
           return;
         }
+        if (_index == 1 && _searchController.handleBack()) return;
         unawaited(_requestExit());
       },
       child: Surface(

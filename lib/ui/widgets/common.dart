@@ -252,6 +252,7 @@ class HoboAppBar extends StatelessWidget implements PreferredSizeWidget {
     super.key,
     required this.title,
     this.leading,
+    this.leadingWidth,
     this.actions = const [],
     this.titleTextStyle,
     this.toolbarHeight,
@@ -262,6 +263,7 @@ class HoboAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   final Widget? title;
   final Widget? leading;
+  final double? leadingWidth;
   final List<Widget> actions;
   final TextStyle? titleTextStyle;
   final double? toolbarHeight;
@@ -289,6 +291,7 @@ class HoboAppBar extends StatelessWidget implements PreferredSizeWidget {
       child: HoboBlurBar(
         child: AppBar(
           leading: leading,
+          leadingWidth: leadingWidth,
           title: title,
           actions: actions,
           centerTitle: centerTitle,

@@ -2,10 +2,13 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
+import 'package:provider/provider.dart';
 
 import '../../data/font_scale.dart';
+import '../../data/html_text.dart';
 import '../../data/links.dart';
 import '../../data/models.dart';
+import '../../data/repo.dart';
 import '../../data/repost_chain.dart';
 import '../font_tuning.dart';
 import '../theme.dart';
@@ -287,6 +290,7 @@ class StatusCard extends StatelessWidget {
               status: status.retweeted!,
               heroScope: 'rt:${status.id}:${status.retweeted!.id}',
               promoted: promoteOrigin,
+              detail: detail,
               collapseOverflow: !detail,
               horizontalPadding: hPad,
               behind: cardFill,
@@ -1697,12 +1701,15 @@ class _VoteTag extends StatelessWidget {
 /// 源微博引用块：左右贴满外卡边缘的平铺浅灰带（零内层圆角、无「原博」角标、保留弱色热度行）。
 ///
 /// 当 [promoted] 为 true（全链无正文纯转发）时，抬升字号与字色让源微博成为主角。
-class RetweetBlock extends StatelessWidget {
+/// 信息流里引用正文溢出时显示「展开全文」，原地展开（预览被接口截断时回源长文接口）；
+/// 详情页（[detail]）直接展示完整正文，不再按 6/8 行折叠。
+class RetweetBlock extends StatefulWidget {
   const RetweetBlock({
     super.key,
     required this.status,
     this.heroScope,
     this.promoted = false,
+    this.detail = false,
     this.collapseOverflow = false,
     this.horizontalPadding = 16,
     this.behind,
@@ -1713,11 +1720,13 @@ class RetweetBlock extends StatelessWidget {
     this.onVideo,
     this.onLink,
     this.onEditHistory,
+    this.loadFullText,
   });
 
   final Status status;
   final String? heroScope;
   final bool promoted;
+  final bool detail;
   final bool collapseOverflow;
   final double horizontalPadding;
   final Color? behind;
@@ -1729,7 +1738,117 @@ class RetweetBlock extends StatelessWidget {
   final ValueChanged<String>? onLink;
   final VoidCallback? onEditHistory;
 
-  String _statsLine() {
+  /// 测试或特殊页面可注入的全文加载器；默认走 [Repo.statusFullText]。
+  final Future<String?> Function(String id)? loadFullText;
+
+  @override
+  State<RetweetBlock> createState() => _RetweetBlockState();
+}
+
+class _RetweetBlockState extends State<RetweetBlock> {
+  bool _expanded = false;
+  bool _overflow = false;
+  bool _loading = false;
+  String? _fullHtml;
+
+  String get _displayHtml => _fullHtml ?? widget.status.textHtml;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.detail && isTruncatedWeiboHtml(widget.status.textHtml)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _loadDetailFullText());
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant RetweetBlock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.status.id != widget.status.id ||
+        oldWidget.status.textHtml != widget.status.textHtml) {
+      _expanded = false;
+      _overflow = false;
+      _loading = false;
+      _fullHtml = null;
+      if (widget.detail && isTruncatedWeiboHtml(widget.status.textHtml)) {
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _loadDetailFullText(),
+        );
+      }
+    } else if (!oldWidget.detail &&
+        widget.detail &&
+        _fullHtml == null &&
+        isTruncatedWeiboHtml(_displayHtml)) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _loadDetailFullText(),
+      );
+    }
+  }
+
+  Future<String?> _fetchFullText(String targetId) {
+    final loader = widget.loadFullText;
+    if (loader != null) return loader(targetId);
+    return context.read<Repo>().statusFullText(targetId);
+  }
+
+  Future<void> _loadDetailFullText() async {
+    if (!mounted || _loading || _fullHtml != null) return;
+    final targetId = widget.status.id;
+    if (targetId.isEmpty) return;
+    setState(() => _loading = true);
+    try {
+      final text = await _fetchFullText(targetId);
+      if (!mounted || widget.status.id != targetId) return;
+      setState(() {
+        if (text != null && text.isNotEmpty) _fullHtml = text;
+        _loading = false;
+      });
+    } on Object {
+      if (!mounted || widget.status.id != targetId) return;
+      setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _expand() async {
+    if (_loading || _expanded) return;
+    if (!isTruncatedWeiboHtml(_displayHtml)) {
+      setState(() => _expanded = true);
+      return;
+    }
+    final targetId = widget.status.id;
+    setState(() => _loading = true);
+    try {
+      final text = targetId.isEmpty ? null : await _fetchFullText(targetId);
+      if (!mounted || widget.status.id != targetId) return;
+      if (text == null || text.isEmpty) {
+        throw StateError('empty long text');
+      }
+      setState(() {
+        _fullHtml = text;
+        _expanded = true;
+        _loading = false;
+      });
+    } on Object {
+      if (!mounted || widget.status.id != targetId) return;
+      setState(() => _loading = false);
+      if (widget.onOpen != null) {
+        widget.onOpen!();
+      } else {
+        showHoboToast(
+          context,
+          '全文加载失败，请稍后再试',
+          level: BannerLevel.warning,
+        );
+      }
+    }
+  }
+
+  void _handleOverflowChanged(bool overflow) {
+    if (!mounted || _overflow == overflow) return;
+    setState(() => _overflow = overflow);
+  }
+
+  String _statsLine(Status status) {
     final parts = <String>[
       if (status.reposts > 0) '转发 ${formatCount(status.reposts)}',
       if (status.comments > 0) '评论 ${formatCount(status.comments)}',
@@ -1738,22 +1857,92 @@ class RetweetBlock extends StatelessWidget {
     return parts.join(' · ');
   }
 
+  Widget _mutedHint(BuildContext context, String label) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Text(
+        label,
+        style: AppTextStyle.caption1.of(context).copyWith(
+          fontSize: 12,
+          color: context.colorScheme.onSurfaceVariant.withValues(alpha: 0.72),
+        ),
+      ),
+    );
+  }
+
+  Widget _textAction(
+    BuildContext context, {
+    required String label,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return Semantics(
+      button: true,
+      label: label,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Text(
+            label,
+            style: AppTextStyle.caption1.of(context).copyWith(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: color,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget? _buildTextToggle(
+    BuildContext context,
+    ColorScheme scheme, {
+    required bool collapsed,
+  }) {
+    if (widget.detail) {
+      return _loading ? _mutedHint(context, '正在展开全文…') : null;
+    }
+    if (!collapsed) {
+      return _textAction(
+        context,
+        label: '收起',
+        color: scheme.onSurfaceVariant,
+        onTap: () => setState(() => _expanded = false),
+      );
+    }
+    if (_loading) return _mutedHint(context, '正在展开全文…');
+    if (!_overflow) return null;
+    return _textAction(
+      context,
+      label: '展开全文',
+      color: scheme.primary.withValues(alpha: 0.85),
+      onTap: _expand,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
+    final status = widget.status;
     final authorName = status.user?.name.trim() ?? '';
-    final stats = _statsLine();
-    final bandFill = _retweetBandFill(scheme, behind: behind);
+    final stats = _statsLine(status);
+    final bandFill = _retweetBandFill(scheme, behind: widget.behind);
+    final collapsed = !widget.detail && !_expanded;
+    final maxLines = collapsed ? (widget.promoted ? 8 : 6) : 400;
+    final toggle = _buildTextToggle(context, scheme, collapsed: collapsed);
     return GestureDetector(
-      onTap: onOpen,
+      onTap: widget.onOpen,
       behavior: HitTestBehavior.opaque,
       child: ColoredBox(
         color: bandFill,
         child: Padding(
           padding: EdgeInsets.fromLTRB(
-            horizontalPadding,
+            widget.horizontalPadding,
             11,
-            horizontalPadding,
+            widget.horizontalPadding,
             12,
           ),
           child: Column(
@@ -1766,7 +1955,7 @@ class RetweetBlock extends StatelessWidget {
                       child: GestureDetector(
                         onTap: status.user == null
                             ? null
-                            : () => onUser?.call(status.user!),
+                            : () => widget.onUser?.call(status.user!),
                         child: Text(
                           '@$authorName',
                           maxLines: 1,
@@ -1775,7 +1964,7 @@ class RetweetBlock extends StatelessWidget {
                             AppTextStyle.caption1,
                             FontCategory.author,
                             emphasized: true,
-                            fontSize: promoted ? 14 : 13.5,
+                            fontSize: widget.promoted ? 14 : 13.5,
                             color: scheme.onSurface,
                           ),
                         ),
@@ -1783,37 +1972,49 @@ class RetweetBlock extends StatelessWidget {
                     ),
                     if (status.isEdited) ...[
                       const SizedBox(width: 6),
-                      _EditedTag(onTap: onEditHistory, compact: true),
+                      _EditedTag(onTap: widget.onEditHistory, compact: true),
                     ],
                   ],
                 ),
               if (authorName.isNotEmpty) const SizedBox(height: 4),
-              WeiboText(
-                html: status.textHtml,
-                style: context.tuneText(
-                  AppTextStyle.body,
-                  FontCategory.retweet,
-                  fontSize: promoted ? 14.5 : 14,
-                  height: promoted ? 1.58 : 1.52,
-                  color: promoted ? scheme.onSurface : scheme.onSurfaceVariant,
-                ),
-                linkColor: scheme.primary.withValues(alpha: 0.8),
-                maxLines: promoted ? 8 : 6,
-                pillViewImageLinks: true,
-                onLink: onLink,
-                onLinkSegment: onLink == null
-                    ? null
-                    : (url, text) {
-                        if (isViewImageLink(text)) {
-                          final pics = _viewImageTargets(status, url);
-                          if (pics.isNotEmpty) {
-                            onImage?.call(pics, 0);
-                            return;
+              AnimatedSize(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: WeiboText(
+                  html: _displayHtml,
+                  style: context.tuneText(
+                    AppTextStyle.body,
+                    FontCategory.retweet,
+                    fontSize: widget.promoted ? 14.5 : 14,
+                    height: widget.promoted ? 1.58 : 1.52,
+                    color: widget.promoted
+                        ? scheme.onSurface
+                        : scheme.onSurfaceVariant,
+                  ),
+                  linkColor: scheme.primary.withValues(alpha: 0.8),
+                  maxLines: maxLines,
+                  pillViewImageLinks: true,
+                  onOverflowChanged: collapsed ? _handleOverflowChanged : null,
+                  onLink: widget.onLink,
+                  onLinkSegment: widget.onLink == null
+                      ? null
+                      : (url, text) {
+                          if (isViewImageLink(text)) {
+                            final pics = _viewImageTargets(status, url);
+                            if (pics.isNotEmpty) {
+                              widget.onImage?.call(pics, 0);
+                              return;
+                            }
                           }
-                        }
-                        onLink?.call(url);
-                      },
+                          widget.onLink?.call(url);
+                        },
+                ),
               ),
+              if (toggle != null) ...[
+                const SizedBox(height: 2),
+                toggle,
+              ],
               if (stats.isNotEmpty) ...[
                 const SizedBox(height: 5),
                 Text(
@@ -1831,12 +2032,13 @@ class RetweetBlock extends StatelessWidget {
                 const SizedBox(height: 8),
                 StatusMediaView(
                   media: status.media,
-                  heroScope: heroScope ??
+                  heroScope:
+                      widget.heroScope ??
                       (status.id.isNotEmpty ? 'rt:${status.id}' : null),
-                  collapseOverflow: collapseOverflow,
-                  onImage: onImage,
-                  onLongPressImage: onLongPressImage,
-                  onVideo: onVideo,
+                  collapseOverflow: widget.collapseOverflow,
+                  onImage: widget.onImage,
+                  onLongPressImage: widget.onLongPressImage,
+                  onVideo: widget.onVideo,
                 ),
               ],
             ],

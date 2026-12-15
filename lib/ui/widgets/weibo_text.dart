@@ -1,4 +1,5 @@
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -28,6 +29,7 @@ class WeiboText extends StatefulWidget {
     this.textAlign = TextAlign.start,
     this.pillViewImageLinks = false,
     this.prefixSpans = const [],
+    this.onOverflowChanged,
   }) : segments = null;
 
   const WeiboText.segments({
@@ -41,6 +43,7 @@ class WeiboText extends StatefulWidget {
     this.textAlign = TextAlign.start,
     this.pillViewImageLinks = true,
     this.prefixSpans = const [],
+    this.onOverflowChanged,
   }) : html = '';
 
   final String html;
@@ -60,12 +63,16 @@ class WeiboText extends StatefulWidget {
   /// 可选前置 span（例如转发链节点前的 `@作者` 加粗前缀，与正文无缝同行混排）。
   final List<InlineSpan> prefixSpans;
 
+  /// 布局后文本是否超出 [maxLines]（仅传入时启用额外测量）。
+  final ValueChanged<bool>? onOverflowChanged;
+
   @override
   State<WeiboText> createState() => _WeiboTextState();
 }
 
 class _WeiboTextState extends State<WeiboText> {
   final List<TapGestureRecognizer> _recognizers = [];
+  final GlobalKey _paragraphKey = GlobalKey();
   String? _builtHtml;
   List<WeiboSegment>? _builtSegments;
   TextStyle? _builtStyle;
@@ -75,6 +82,31 @@ class _WeiboTextState extends State<WeiboText> {
   bool? _builtPillViewImage;
   int? _builtPrefixLen;
   TextSpan? _span;
+  bool? _reportedOverflow;
+  double? _reportedWidth;
+  String? _reportedHtml;
+  int? _reportedMaxLines;
+
+  void _queueOverflowCheck(double? width) {
+    if (widget.onOverflowChanged == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final render = _paragraphKey.currentContext?.findRenderObject();
+      if (render is! RenderParagraph) return;
+      final overflow = render.didExceedMaxLines;
+      if (_reportedOverflow == overflow &&
+          _reportedWidth == width &&
+          _reportedHtml == widget.html &&
+          _reportedMaxLines == widget.maxLines) {
+        return;
+      }
+      _reportedOverflow = overflow;
+      _reportedWidth = width;
+      _reportedHtml = widget.html;
+      _reportedMaxLines = widget.maxLines;
+      widget.onOverflowChanged?.call(overflow);
+    });
+  }
 
   @override
   void dispose() {
@@ -201,12 +233,22 @@ class _WeiboTextState extends State<WeiboText> {
       _builtPillViewImage = widget.pillViewImageLinks;
       _builtPrefixLen = widget.prefixSpans.length;
     }
-    return Text.rich(
+    final rich = Text.rich(
       _span!,
+      key: _paragraphKey,
       maxLines: widget.maxLines,
       overflow: TextOverflow.ellipsis,
       textAlign: widget.textAlign,
       style: baseStyle,
+    );
+    if (widget.onOverflowChanged == null) return rich;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        _queueOverflowCheck(
+          constraints.hasBoundedWidth ? constraints.maxWidth : null,
+        );
+        return rich;
+      },
     );
   }
 }

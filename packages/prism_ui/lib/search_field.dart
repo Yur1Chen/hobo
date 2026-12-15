@@ -35,6 +35,9 @@ class SearchField extends StatefulWidget {
   final VoidCallback? onSubmitted;
   final Widget? trailing;
 
+  /// 左侧放大镜图标颜色；为空时沿用所在主题。
+  final Color? iconColor;
+
   /// 是否在输入非空时显示右侧清除按钮；页面自带返回键时可关闭，避免两个关闭入口重复。
   final bool showClear;
 
@@ -50,6 +53,7 @@ class SearchField extends StatefulWidget {
     this.hintText,
     this.onSubmitted,
     this.trailing,
+    this.iconColor,
     this.showClear = true,
   });
 
@@ -116,7 +120,11 @@ class _SearchFieldState extends State<SearchField> {
             contentPadding: EdgeInsetsDirectional.only(end: showSuffix ? 0 : 12),
             prefixIcon: Padding(
               padding: const EdgeInsetsDirectional.only(start: _glyphInset),
-              child: GlyphIcon(widget.glyph, size: 20),
+              child: GlyphIcon(
+                widget.glyph,
+                size: 20,
+                color: widget.iconColor,
+              ),
             ),
             prefixIconConstraints: const BoxConstraints.tightFor(
               width: _textInset,
