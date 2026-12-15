@@ -47,6 +47,7 @@ class _FakeDetailRepo extends Repo {
   bool emptyLikes = false;
   bool failCommentsMore = false;
   bool failCommentsFirst = false;
+  bool singlePageComments = false;
   int commentMoreCalls = 0;
   final List<bool> commentForces = [];
   final List<bool> repostForces = [];
@@ -77,6 +78,23 @@ class _FakeDetailRepo extends Repo {
     commentForces.add(force);
     if (failCommentsFirst && (maxId == null || maxId.isEmpty)) {
       throw Exception('评论接口失败');
+    }
+    if (singlePageComments && (maxId == null || maxId.isEmpty)) {
+      return parseHotCommentPage({
+        'ok': 1,
+        'data': {
+          'data': [
+            {
+              'id': 'c1',
+              'text': '评论内容',
+              'user': {'id': 'u2', 'screen_name': '评论者'},
+            },
+          ],
+          'max': 1,
+          'max_id': '5375683826290186',
+          'max_id_type': 0,
+        },
+      });
     }
     if (maxId != null && maxId.isNotEmpty) {
       commentMoreCalls++;
@@ -542,6 +560,22 @@ void main() {
       await tester.pumpAndSettle();
       expect(repo.commentMoreCalls, 2);
       expect(find.text('更多评论'), findsOneWidget);
+      expect(
+        find.text('没有更多评论了', skipOffstage: false),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('只有一页热门评论时首屏直接显示没有更多评论了', (tester) async {
+      repo.singlePageComments = true;
+      await tester.pumpWidget(
+        host(
+          const DetailPage(statusId: '100', mid: '100', status: _status),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('评论内容'), findsOneWidget);
+      expect(find.text('加载更多评论'), findsNothing);
       expect(
         find.text('没有更多评论了', skipOffstage: false),
         findsOneWidget,

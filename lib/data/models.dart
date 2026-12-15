@@ -2033,20 +2033,29 @@ class CommentPage {
   final int nextPage;
 }
 
+/// 游标分页的 `max_id` 回来是 `0` 就是没有下一页了：当结束标记，不是游标。
+/// 当成空串交给上层，按钮才会显示「没有更多」，而不是再请求一次首页。
+String normalizeCommentCursor(String raw) => raw == '0' ? '' : raw;
+
 /// 解析热门评论页（`m.weibo.cn/comments/hotflow`）。
 ///
 /// `max` 是总页数：只有一页（`max == 1`）时接口仍可能给一个非 0 的 `max_id`
 /// 游标，此时直接按到底处理，避免全部评论都展示完了还挂着「加载更多评论」。
-CommentPage parseHotCommentPage(Map<String, dynamic> data) {
+CommentPage parseHotCommentPage(Map<String, dynamic> root) {
+  final data = root.obj('data');
+  if (data == null) return const CommentPage([], '', 0);
   final items = <Comment>[];
   for (final item in data.arr('data') ?? const []) {
     final comment = Comment.from(jObj(item));
     if (comment != null) items.add(comment);
   }
-  final rawCursor = data.str('max_id');
+  final cursor = normalizeCommentCursor(data.str('max_id'));
   final singlePage = data.intOf('max') == 1;
-  final cursor = singlePage || rawCursor == '0' ? '' : rawCursor;
-  return CommentPage(items, cursor, data.intOf('max_id_type'));
+  return CommentPage(
+    items,
+    singlePage ? '' : cursor,
+    data.intOf('max_id_type'),
+  );
 }
 
 /// 解析微博转发列表（`m.weibo.cn/api/statuses/repostTimeline`）。

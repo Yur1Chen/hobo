@@ -1778,9 +1778,7 @@ class Repo extends ChangeNotifier {
       force: force,
     );
     _ensureCommentOk(root);
-    final data = root.obj('data');
-    if (data == null) return const CommentPage([], '', 0);
-    return parseHotCommentPage(data);
+    return parseHotCommentPage(root);
   }
 
   /// 楼中楼：热门榜只内联几条预览，完整回复走 `comments/hotFlowChild`。
@@ -1808,15 +1806,11 @@ class Repo extends ChangeNotifier {
     final total = root.intOf('total_number');
     return CommentPage(
       items,
-      _nextCursor(root.str('max_id')),
+      normalizeCommentCursor(root.str('max_id')),
       root.intOf('max_id_type'),
       total > 0 ? total : 0,
     );
   }
-
-  /// `max_id` 回来是 `0` 就是没有下一页了：热门榜拿它当结束标记，不是游标。
-  /// 当成空串交给上层，按钮才会显示「没有更多」，而不是再请求一次首页。
-  static String _nextCursor(String raw) => raw == '0' ? '' : raw;
 
   /// 一条微博的转发列表（`m.weibo.cn/api/statuses/repostTimeline`），按页码翻页。
   Future<FeedPage> repostTimeline(
