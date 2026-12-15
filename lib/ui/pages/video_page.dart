@@ -1034,6 +1034,8 @@ class _ControlsState extends State<_Controls> {
                 child: VideoSeekBar(
                   position: value.position,
                   duration: duration,
+                  isPlaying: value.isPlaying && !value.isBuffering,
+                  playbackSpeed: value.playbackSpeed,
                   onSeek: _seek,
                   onScrubChanged: widget.onScrubChanged,
                 ),

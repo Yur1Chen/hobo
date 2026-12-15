@@ -1227,7 +1227,29 @@ List<StatusMedia> _buildMedia({
   for (final pic in pics) {
     addPic(pic);
   }
-  if (pageVideo != null) addVideo(pageVideo);
+  final hasInlineVideos =
+      mixed == null && out.any((item) => item.video != null);
+  // `mix_media_info` 已经是完整的混排顺序；多视频 / 混排微博的 `page_info`
+  // 只是旧卡片摘要（通常还是第一条视频），再追加会在列表末尾重复出一条视频。
+  // 访客态 `pics[]` 已经摊平出视频时同理：`page_info` 常是同一视频的另一版
+  // 封面 / 转码地址（文件名和 URL 都对不上），不能当成新视频追加，只合并元数据。
+  if (mixed == null && pageVideo != null) {
+    if (hasInlineVideos) {
+      final coverKey = _picKey(pageVideo.cover);
+      final pathKey = pageVideo.url.isEmpty
+          ? ''
+          : _mediaPathKey(pageVideo.url);
+      final existingAt =
+          (coverKey.isNotEmpty ? videoAtCover[coverKey] : null) ??
+          (pathKey.isNotEmpty ? videoAtPath[pathKey] : null);
+      final at = existingAt ?? out.indexWhere((item) => item.video != null);
+      if (at >= 0 && at < out.length && out[at].video != null) {
+        out[at] = StatusMedia.video(_mergeVideo(out[at].video!, pageVideo));
+      }
+    } else {
+      addVideo(pageVideo);
+    }
+  }
 
   var index = 0;
   return [
@@ -1266,6 +1288,37 @@ List<StatusMedia>? _mediaFromCache(Map<String, dynamic> o) {
   final arr = o.arr('hobo_media');
   if (arr == null) return null;
   final out = <StatusMedia>[];
+  final seenCovers = <String>{};
+  final videoAtCover = <String, int>{};
+  final videoAtPath = <String, int>{};
+
+  void addPic(Pic pic) {
+    final key = _picKey(pic.large.isNotEmpty ? pic.large : pic.thumb);
+    if (key.isNotEmpty && !seenCovers.add(key)) return;
+    out.add(StatusMedia.pic(pic));
+  }
+
+  void addVideo(VideoInfo video) {
+    final coverKey = _picKey(video.cover);
+    final pathKey = video.url.isEmpty ? '' : _mediaPathKey(video.url);
+    final existingAt = (coverKey.isNotEmpty ? videoAtCover[coverKey] : null) ??
+        (pathKey.isNotEmpty ? videoAtPath[pathKey] : null);
+    if (existingAt != null && existingAt < out.length) {
+      out[existingAt] = StatusMedia.video(
+        _mergeVideo(out[existingAt].video!, video),
+      );
+      return;
+    }
+    if (coverKey.isNotEmpty && seenCovers.contains(coverKey)) return;
+    final at = out.length;
+    out.add(StatusMedia.video(video));
+    if (coverKey.isNotEmpty) {
+      seenCovers.add(coverKey);
+      videoAtCover[coverKey] = at;
+    }
+    if (pathKey.isNotEmpty) videoAtPath[pathKey] = at;
+  }
+
   for (final raw in arr) {
     final item = jObj(raw);
     if (item == null) continue;
@@ -1273,27 +1326,25 @@ List<StatusMedia>? _mediaFromCache(Map<String, dynamic> o) {
       final url = normalizeMediaUrl(item.str('url'));
       final cover = normalizeMediaUrl(item.str('cover'));
       if (url.isEmpty && cover.isEmpty) continue;
-      out.add(
-        StatusMedia.video(
-          VideoInfo(
-            title: item.str('title'),
-            cover: cover,
-            url: url,
-            statusId: firstNonEmpty([item.str('status_id'), o.str('id')]),
-            duration: Duration(seconds: item.intOf('duration')),
-            index: item.intOf('index'),
-            qualities: [
-              for (final rawQuality in item.arr('qualities') ?? const <dynamic>[])
-                if (jObj(rawQuality) != null)
-                  VideoQuality(
-                    label: jObj(rawQuality)!.str('label'),
-                    url: normalizeMediaUrl(jObj(rawQuality)!.str('url')),
-                    width: jObj(rawQuality)!.intOf('width'),
-                    height: jObj(rawQuality)!.intOf('height'),
-                    size: jObj(rawQuality)!.intOf('size'),
-                  ),
-            ],
-          ),
+      addVideo(
+        VideoInfo(
+          title: item.str('title'),
+          cover: cover,
+          url: url,
+          statusId: firstNonEmpty([item.str('status_id'), o.str('id')]),
+          duration: Duration(seconds: item.intOf('duration')),
+          index: item.intOf('index'),
+          qualities: [
+            for (final rawQuality in item.arr('qualities') ?? const <dynamic>[])
+              if (jObj(rawQuality) != null)
+                VideoQuality(
+                  label: jObj(rawQuality)!.str('label'),
+                  url: normalizeMediaUrl(jObj(rawQuality)!.str('url')),
+                  width: jObj(rawQuality)!.intOf('width'),
+                  height: jObj(rawQuality)!.intOf('height'),
+                  size: jObj(rawQuality)!.intOf('size'),
+                ),
+          ],
         ),
       );
       continue;
@@ -1301,20 +1352,25 @@ List<StatusMedia>? _mediaFromCache(Map<String, dynamic> o) {
     final thumb = normalizeMediaUrl(item.str('thumb'));
     final large = normalizeMediaUrl(item.str('large'));
     if (thumb.isEmpty && large.isEmpty) continue;
-    out.add(
-      StatusMedia.pic(
-        Pic(
-          thumb: firstNonEmpty([thumb, large]),
-          large: firstNonEmpty([large, thumb]),
-          width: item.intOf('width'),
-          height: item.intOf('height'),
-          live: item.str('live'),
-          heroTag: item.str('hero'),
-        ),
+    addPic(
+      Pic(
+        thumb: firstNonEmpty([thumb, large]),
+        large: firstNonEmpty([large, thumb]),
+        width: item.intOf('width'),
+        height: item.intOf('height'),
+        live: item.str('live'),
+        heroTag: item.str('hero'),
       ),
     );
   }
-  return out.isEmpty ? null : out;
+  if (out.isEmpty) return null;
+  var index = 0;
+  return [
+    for (final item in out)
+      item.video != null
+          ? StatusMedia.video(item.video!.withIndex(index++))
+          : item,
+  ];
 }
 
 Map<String, dynamic> _mediaToJson(StatusMedia item) {

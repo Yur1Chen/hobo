@@ -408,14 +408,16 @@ class _StatusListState extends State<StatusList> {
     }
     // 平板双栏：右栏正在显示哪一条。手机上没有 [DetailPaneScope]，恒为 null。
     final selection = DetailPaneScope.maybeOf(context)?.selection;
-    final padding =
+    final rawPadding =
         widget.padding ??
         EdgeInsets.fromLTRB(
-          16,
+          12,
           pageTopInset(context),
-          16,
+          12,
           (widget.dockInset ? pageBottomInset(context) : 24),
         );
+    // 圆角外卡 + 贴边灰带：统一收紧外层左右留白到 12px，避免卡片缩得太窄。
+    final padding = rawPadding.copyWith(left: 12, right: 12);
     return HoboRefresh(
       onRefresh: widget.onRefresh ?? controller.refresh,
       // 指示器别落在浮动顶栏底下：列表自己的留白不够时按顶栏高度兜底。
@@ -498,36 +500,39 @@ class _StatusListState extends State<StatusList> {
     final showLastRead =
         widget.lastReadBeforeId != null &&
         widget.lastReadBeforeId == status.id;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+    final isLast = itemIndex == controller.items.length - 1;
+    return KeyedSubtree(
       // 按 id 复用 State：刷新后按位置复用会把按压态、图片、动画串到别的微博上。
       key: ValueKey(status.id.isEmpty ? 'i$itemIndex' : status.id),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (showLastRead) const LastReadDivider(),
-          StatusCard(
-            status: status,
-            selected: selection != null && selection == status.id,
-            onOpen: () => widget.onOpenStatus?.call(status),
-            onOpenQuoted: widget.onOpenStatus,
-            onUser: widget.onOpenUser,
-            onImage: widget.onOpenImage,
-            onLongPressImage: _longPressImage,
-            onVideo: widget.onOpenVideo,
-            onLink: widget.onLink,
-            onLike: () => _toggleLike(status),
-            onRepost: () => _repost(status),
-            onComment: () => _openComments(status),
-            onEditHistory: widget.onEditHistory == null
-                ? null
-                : () => widget.onEditHistory!(status),
-            onQuotedEditHistory: widget.onEditHistory,
-            onLongPress: widget.onLongPressStatus == null
-                ? null
-                : () => widget.onLongPressStatus!(status),
-          ),
-        ],
+      child: Padding(
+        padding: EdgeInsets.only(bottom: isLast ? 0 : 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (showLastRead) const LastReadDivider(),
+            StatusCard(
+              status: status,
+              selected: selection != null && selection == status.id,
+              onOpen: () => widget.onOpenStatus?.call(status),
+              onOpenQuoted: widget.onOpenStatus,
+              onUser: widget.onOpenUser,
+              onImage: widget.onOpenImage,
+              onLongPressImage: _longPressImage,
+              onVideo: widget.onOpenVideo,
+              onLink: widget.onLink,
+              onLike: () => _toggleLike(status),
+              onRepost: () => _repost(status),
+              onComment: () => _openComments(status),
+              onEditHistory: widget.onEditHistory == null
+                  ? null
+                  : () => widget.onEditHistory!(status),
+              onQuotedEditHistory: widget.onEditHistory,
+              onLongPress: widget.onLongPressStatus == null
+                  ? null
+                  : () => widget.onLongPressStatus!(status),
+            ),
+          ],
+        ),
       ),
     );
   }

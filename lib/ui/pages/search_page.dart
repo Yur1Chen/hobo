@@ -71,6 +71,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     _draft = widget.initialQuery.trim();
+    _loadingHot = widget.initialQuery.isEmpty;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(context.read<Repo>().warmFollowedUsers());
@@ -109,6 +110,15 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     _debounce?.cancel();
     final seq = ++_suggestSeq;
     if (text.isEmpty) {
+      // 从发现页热搜/历史点进来的搜索结果页是压在发现页上的一层：
+      // 清空输入直接退回下面那张发现页，别在原地再叠一张一模一样的发现页。
+      if (widget.showBack && widget.initialQuery.isNotEmpty) {
+        final navigator = Navigator.maybeOf(context);
+        if (navigator != null && navigator.canPop()) {
+          navigator.pop();
+          return;
+        }
+      }
       setState(() {
         _draft = '';
         _query = '';

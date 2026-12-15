@@ -127,4 +127,32 @@ void main() {
     expect(find.byType(SearchPage), findsOneWidget);
     expect(find.text('1. 测试热搜一号'), findsOneWidget);
   });
+
+  testWidgets('结果页清空输入直接回到发现页，不再叠第二张发现页', (tester) async {
+    await tester.pumpWidget(host(const SearchPage(showBack: false)));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.textContaining('测试热搜一号'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchPage, skipOffstage: false), findsNWidgets(2));
+
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SearchPage, skipOffstage: false), findsOneWidget);
+    expect(find.text('1. 测试热搜一号'), findsOneWidget);
+  });
+
+  testWidgets('搜索结果页清空输入后加载热搜，不会卡在转圈', (tester) async {
+    await tester.pumpWidget(host(const SearchPage(initialQuery: '测试')));
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('清空搜索'), findsOneWidget);
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.text('1. 测试热搜一号'), findsOneWidget);
+    expect(find.byType(ActivityIndicator), findsNothing);
+  });
 }

@@ -104,6 +104,60 @@ void main() {
       expect(urls.toSet().length, urls.length);
       expect(status.videos.first.title, '贴小君的微博视频');
     });
+
+    test('pics[] 内联视频与 page_info 封面/地址对不上时，也只合并不追加', () {
+      final status = Status.from(
+        _json('''
+        {
+          "id": "5376306067800911",
+          "text": "两段视频 + 四张图",
+          "pics": [
+            {
+              "type": "video",
+              "url": "https://wx4.sinaimg.cn/orj360/inline-cover-1.jpg",
+              "large": {"url": "https://wx4.sinaimg.cn/large/inline-cover-1.jpg"},
+              "duration": 211,
+              "videoSrc": "https://f.video.weibocdn.com/o0/inline-first.mp4?label=mp4_720p"
+            },
+            {
+              "type": "video",
+              "url": "https://wx1.sinaimg.cn/orj360/inline-cover-2.jpg",
+              "large": {"url": "https://wx1.sinaimg.cn/large/inline-cover-2.jpg"},
+              "duration": 81,
+              "videoSrc": "https://f.video.weibocdn.com/o0/inline-second.mp4?label=mp4_720p"
+            },
+            {"url": "https://wx1.sinaimg.cn/orj360/p1.jpg", "large": {"url": "https://wx1.sinaimg.cn/mw2000/p1.jpg"}},
+            {"url": "https://wx1.sinaimg.cn/orj360/p2.jpg", "large": {"url": "https://wx1.sinaimg.cn/mw2000/p2.jpg"}},
+            {"url": "https://wx1.sinaimg.cn/orj360/p3.jpg", "large": {"url": "https://wx1.sinaimg.cn/mw2000/p3.jpg"}},
+            {"url": "https://wx1.sinaimg.cn/orj360/p4.jpg", "large": {"url": "https://wx1.sinaimg.cn/mw2000/p4.jpg"}}
+          ],
+          "page_info": {
+            "type": "video",
+            "object_type": "11",
+            "page_title": "今天也没早睡_jpg的微博视频",
+            "page_pic": {"url": "https://wx4.sinaimg.cn/orj480/page-legacy-cover.jpg"},
+            "media_info": {
+              "duration": 211.812,
+              "stream_url_hd": "https://f.video.weibocdn.com/o0/page-legacy.mp4?label=mp4_hd"
+            }
+          }
+        }
+        '''),
+      )!;
+      expect(status.media.map((m) => m.isVideo).toList(), [
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+      ]);
+      expect(status.videos.length, 2);
+      expect(status.videos.map((v) => v.index).toList(), [0, 1]);
+      expect(status.videos.first.title, '今天也没早睡_jpg的微博视频');
+      expect(status.videos.first.url, contains('inline-first.mp4'));
+      expect(status.pics.length, 4);
+    });
   });
 
   group('登录态：mix_media_info.items[]', () {
@@ -189,6 +243,49 @@ void main() {
       expect(status.videoAt(9)!.title, '第一段');
     });
 
+    test('mix_media_info 已有完整顺序时，不再把 page_info 的视频追加到末尾', () {
+      final status = Status.from(
+        _json('''
+        {
+          "id": "4900000000000101",
+          "text": "两段视频 + 四张图",
+          "page_info": {
+            "type": "video",
+            "page_title": "第一段（旧卡片摘要）",
+            "page_pic": {"url": "https://wx1.sinaimg.cn/orj480/legacy-cover.jpg"},
+            "media_info": {
+              "duration": 125,
+              "h5_url": "https://video.weibo.com/show?fid=1034:legacy-first"
+            }
+          },
+          "mix_media_info": {
+            "items": [
+              {"type": "video", "data": {"page_title": "第一段", "page_pic": {"url": "https://wx1.sinaimg.cn/orj480/mix-cover-1.jpg"}, "media_info": {"duration": 125, "stream_url_hd": "https://f.video.weibocdn.com/o0/first.mp4?label=mp4_720p"}}},
+              {"type": "video", "data": {"page_title": "第二段", "page_pic": {"url": "https://wx2.sinaimg.cn/orj480/mix-cover-2.jpg"}, "media_info": {"duration": 81, "stream_url_hd": "https://f.video.weibocdn.com/o0/second.mp4?label=mp4_720p"}}},
+              {"type": "pic", "data": {"url": "https://wx1.sinaimg.cn/orj360/p1.jpg", "large": {"url": "https://wx1.sinaimg.cn/large/p1.jpg"}}},
+              {"type": "pic", "data": {"url": "https://wx1.sinaimg.cn/orj360/p2.jpg", "large": {"url": "https://wx1.sinaimg.cn/large/p2.jpg"}}},
+              {"type": "pic", "data": {"url": "https://wx1.sinaimg.cn/orj360/p3.jpg", "large": {"url": "https://wx1.sinaimg.cn/large/p3.jpg"}}},
+              {"type": "pic", "data": {"url": "https://wx1.sinaimg.cn/orj360/p4.jpg", "large": {"url": "https://wx1.sinaimg.cn/large/p4.jpg"}}}
+            ]
+          }
+        }
+        '''),
+      )!;
+      expect(status.media.map((m) => m.isVideo).toList(), [
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+      ]);
+      final videos = status.videos;
+      expect(videos.length, 2);
+      expect(videos.map((v) => v.title).toList(), ['第一段', '第二段']);
+      expect(videos.map((v) => v.duration.inSeconds).toList(), [125, 81]);
+      expect(videos.map((v) => v.index).toList(), [0, 1]);
+    });
+
     test('转发块里的多视频同样解析（retweeted_status 递归）', () {
       final quoted = Status.from(
         _json('''
@@ -268,6 +365,27 @@ void main() {
       expect(cached.media.map((m) => m.isVideo).toList(), [false, true, false]);
       expect(cached.pics.length, 2);
       expect(cached.videos.length, 1);
+    });
+
+    test('旧缓存里重复的视频会被去重并重新编号', () {
+      final status = Status.from(
+        _json('''
+        {
+          "id": "4900000000000102",
+          "text": "旧缓存里的重复视频",
+          "hobo_media": [
+            {"type": "video", "title": "A", "cover": "https://wx1.sinaimg.cn/orj480/a.jpg", "url": "https://f.video.weibocdn.com/o0/a.mp4", "duration": 125, "index": 0},
+            {"type": "video", "title": "B", "cover": "https://wx1.sinaimg.cn/orj480/b.jpg", "url": "https://f.video.weibocdn.com/o0/b.mp4", "duration": 81, "index": 1},
+            {"type": "pic", "thumb": "https://wx1.sinaimg.cn/orj360/p1.jpg", "large": "https://wx1.sinaimg.cn/large/p1.jpg"},
+            {"type": "video", "title": "A（重复）", "cover": "https://wx2.sinaimg.cn/orj480/a.jpg", "url": "https://f.video.weibocdn.com/u0/a.mp4?label=mp4_720p", "duration": 125, "index": 2}
+          ]
+        }
+        '''),
+      )!;
+      expect(status.media.map((m) => m.isVideo).toList(), [true, true, false]);
+      expect(status.videos.length, 2);
+      expect(status.videos.map((v) => v.index).toList(), [0, 1]);
+      expect(status.pics.length, 1);
     });
   });
 

@@ -1,13 +1,21 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
+import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import '../../data/html_text.dart';
 import '../../data/image_disk_cache.dart';
+import '../../data/repost_chain.dart';
+import 'glyphs.dart';
 
 /// 微博正文的富文本：链接可点，`<img>` 表情按行高内联成图片。
 ///
-/// 识别器要手动释放，否则每次重建都会漏一批 GestureRecognizer。
+/// 支持两种入参：
+/// - 默认构造传原始 [html]；
+/// - [WeiboText.segments] 直接传已拆解好的 [List<WeiboSegment>]（供转发链节点复用）。
+///
+/// 开启 [pillViewImageLinks] 时，「查看图片 / 查看大图 / 查看原图」链接会渲染为
+/// 紧凑内联胶囊，避免在转发链和正文中与普通蓝链混杂。
 class WeiboText extends StatefulWidget {
   const WeiboText({
     super.key,
@@ -18,9 +26,25 @@ class WeiboText extends StatefulWidget {
     this.onLinkSegment,
     this.linkColor,
     this.textAlign = TextAlign.start,
-  });
+    this.pillViewImageLinks = false,
+    this.prefixSpans = const [],
+  }) : segments = null;
+
+  const WeiboText.segments({
+    super.key,
+    required List<WeiboSegment> this.segments,
+    this.style,
+    this.maxLines = 200,
+    this.onLink,
+    this.onLinkSegment,
+    this.linkColor,
+    this.textAlign = TextAlign.start,
+    this.pillViewImageLinks = true,
+    this.prefixSpans = const [],
+  }) : html = '';
 
   final String html;
+  final List<WeiboSegment>? segments;
   final TextStyle? style;
   final int maxLines;
   final ValueChanged<String>? onLink;
@@ -30,6 +54,12 @@ class WeiboText extends StatefulWidget {
   final Color? linkColor;
   final TextAlign textAlign;
 
+  /// 将「查看图片」类链接渲染为内联图标胶囊。
+  final bool pillViewImageLinks;
+
+  /// 可选前置 span（例如转发链节点前的 `@作者` 加粗前缀，与正文无缝同行混排）。
+  final List<InlineSpan> prefixSpans;
+
   @override
   State<WeiboText> createState() => _WeiboTextState();
 }
@@ -37,10 +67,13 @@ class WeiboText extends StatefulWidget {
 class _WeiboTextState extends State<WeiboText> {
   final List<TapGestureRecognizer> _recognizers = [];
   String? _builtHtml;
+  List<WeiboSegment>? _builtSegments;
   TextStyle? _builtStyle;
   int? _builtMaxLines;
   Color? _builtLinkColor;
   bool? _builtTappable;
+  bool? _builtPillViewImage;
+  int? _builtPrefixLen;
   TextSpan? _span;
 
   @override
@@ -72,16 +105,30 @@ class _WeiboTextState extends State<WeiboText> {
     final fontSize = style.fontSize ?? 15;
     final emojiSize = base.scale(fontSize) * 1.02;
     final emojiCacheWidth = (emojiSize * dpr).round().clamp(32, 128);
-    final spans = <InlineSpan>[];
-    final segments = parseWeiboHtml(widget.html);
-    if (segments.isEmpty) return TextSpan(text: '', style: style);
+    final spans = <InlineSpan>[...widget.prefixSpans];
+    final segments = widget.segments ?? parseWeiboHtml(widget.html);
+    if (segments.isEmpty && spans.isEmpty) {
+      return TextSpan(text: '', style: style);
+    }
+    final tappable = widget.onLink != null || widget.onLinkSegment != null;
+
     for (final segment in segments) {
       switch (segment) {
         case WeiboTextSegment(:final text):
           spans.add(TextSpan(text: text));
         case WeiboLinkSegment(:final text, :final url):
-          final tappable =
-              widget.onLink != null || widget.onLinkSegment != null;
+          if (widget.pillViewImageLinks && isViewImageLink(text)) {
+            spans.add(
+              WidgetSpan(
+                alignment: PlaceholderAlignment.middle,
+                child: _InlineViewImagePill(
+                  label: text.trim(),
+                  onTap: tappable ? () => _handleLinkTap(url, text) : null,
+                ),
+              ),
+            );
+            break;
+          }
           TapGestureRecognizer? recognizer;
           if (tappable) {
             recognizer = TapGestureRecognizer()
@@ -128,25 +175,31 @@ class _WeiboTextState extends State<WeiboText> {
     final baseStyle =
         widget.style ??
         AppTextStyle.body.of(context).copyWith(
-          fontSize: 16,
-          height: 1.45,
+          fontSize: 15,
+          height: 1.58,
           color: context.colorScheme.onSurface,
         );
     final linkColor = widget.linkColor ?? context.colorScheme.primary;
     final tappable = widget.onLink != null || widget.onLinkSegment != null;
     if (_span == null ||
         _builtHtml != widget.html ||
+        !identical(_builtSegments, widget.segments) ||
         _builtStyle != baseStyle ||
         _builtMaxLines != widget.maxLines ||
         _builtLinkColor != linkColor ||
-        _builtTappable != tappable) {
+        _builtTappable != tappable ||
+        _builtPillViewImage != widget.pillViewImageLinks ||
+        _builtPrefixLen != widget.prefixSpans.length) {
       _disposeRecognizers();
       _span = _buildSpan(baseStyle, linkColor);
       _builtHtml = widget.html;
+      _builtSegments = widget.segments;
       _builtStyle = baseStyle;
       _builtMaxLines = widget.maxLines;
       _builtLinkColor = linkColor;
       _builtTappable = tappable;
+      _builtPillViewImage = widget.pillViewImageLinks;
+      _builtPrefixLen = widget.prefixSpans.length;
     }
     return Text.rich(
       _span!,
@@ -154,6 +207,59 @@ class _WeiboTextState extends State<WeiboText> {
       overflow: TextOverflow.ellipsis,
       textAlign: widget.textAlign,
       style: baseStyle,
+    );
+  }
+}
+
+/// 转发链与正文中的内联「查看图片」微缩胶囊。
+class _InlineViewImagePill extends StatelessWidget {
+  const _InlineViewImagePill({required this.label, this.onTap});
+
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final pill = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 3),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: ShapeDecoration(
+          color: scheme.primaryContainer.withValues(alpha: 0.65),
+          shape: AppShape.full,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            GlyphIcon(
+              HoboGlyphs.image,
+              size: 12,
+              color: scheme.onPrimaryContainer,
+            ),
+            const SizedBox(width: 3),
+            Text(
+              label,
+              style: AppTextStyle.caption2.of(context).copyWith(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                height: 1.2,
+                color: scheme.onPrimaryContainer,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (onTap == null) return pill;
+    return Semantics(
+      button: true,
+      label: label,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: pill,
+      ),
     );
   }
 }

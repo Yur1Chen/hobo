@@ -109,15 +109,15 @@ void main() {
     expect(seeks, isEmpty);
   });
 
-  testWidgets('松手后进度条回到控制器给的进度，不被拖动值钉住', (tester) async {
+  testWidgets('松手后保持 seek 目标，等控制器回报真实进度再跟随', (tester) async {
     final seeks = <Duration>[];
-    await tester.pumpWidget(
-      _host(
-        onSeek: seeks.add,
-        onScrubChanged: (_) {},
-        position: const Duration(seconds: 6),
-      ),
+    Widget host(Duration position) => _host(
+      onSeek: seeks.add,
+      onScrubChanged: (_) {},
+      position: position,
     );
+
+    await tester.pumpWidget(host(const Duration(seconds: 6)));
 
     final rect = tester.getRect(find.byType(VideoSeekBar));
     final gesture = await tester.startGesture(rect.center);
@@ -126,12 +126,22 @@ void main() {
     await gesture.up();
     await tester.pump();
 
-    // 松手后重建成控制器的 6 秒（6/120 = 5%）：300 * 0.05 = 15。
-    final fills = tester
+    // 松手后先钉在 seek 目标（210px），避免 seekTo 落地前闪回旧位置。
+    double fillWidth() => tester
         .widgetList<Positioned>(find.byType(Positioned))
         .where((p) => p.width != null && p.left == 0)
-        .toList();
-    expect(fills, isNotEmpty);
-    expect(fills.last.width, closeTo(15, 0.5));
+        .last
+        .width!;
+    expect(fillWidth(), closeTo(210, 0.5));
+
+    // 控制器接受 seek 并回报 84 秒后，进度条跟随控制器的真实进度。
+    await tester.pumpWidget(host(const Duration(seconds: 84)));
+    await tester.pump();
+    expect(fillWidth(), closeTo(210, 0.5));
+
+    // 控制器若没有接受 seek、回到 6 秒，进度条也不再被拖动值钉住。
+    await tester.pumpWidget(host(const Duration(seconds: 6)));
+    await tester.pump();
+    expect(fillWidth(), closeTo(15, 0.5));
   });
 }

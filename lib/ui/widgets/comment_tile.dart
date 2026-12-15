@@ -6,18 +6,16 @@ import '../../data/font_scale.dart';
 import '../../data/models.dart';
 import '../../data/settings.dart';
 import '../font_tuning.dart';
-import 'common.dart';
 import 'glyphs.dart';
-import 'press_scale.dart';
 import 'remote_image.dart';
 import 'status_card.dart' show PicGrid;
 import 'weibo_text.dart';
 
-/// 一条评论，按 TiebaFrosted 的楼层卡片排版：
+/// 一条评论：通栏紧凑流排版（去卡片化）。
 ///
-/// 头像 + 昵称 + 身份标签 +「楼层 · 时间 · 来源」在顶上，正文、配图、
-/// 被回复内容、楼中楼预览依次往下，底部一排胶囊按钮（赞 / 回复）。
-/// [nested] 是楼中楼里的单条回复，同一个排版收小一号。
+/// 左侧固定 30px 头像，右侧垂直对齐：顶部「昵称 + 身份标 + 右上角点赞」，
+/// 中间正文与配图，下方单行「时间 · 属地 · 回复」，楼中楼改用 2px 左侧细竖线，
+/// 彻底去掉“一条评论一张大圆角卡 + 重灰子回复盒”的视觉嵌套。
 class CommentTile extends StatelessWidget {
   const CommentTile({
     super.key,
@@ -36,6 +34,8 @@ class CommentTile extends StatelessWidget {
     this.showReplies = true,
     this.style = CommentStyle.card,
     this.spacing = 1,
+    this.showDivider = false,
+    this.horizontalPadding = 16,
   });
 
   final Comment comment;
@@ -43,7 +43,7 @@ class CommentTile extends StatelessWidget {
   /// 微博作者 uid：用来在评论和回复上打「博主」标。
   final String authorId;
 
-  /// 楼层号（详情页从 1 开始）。楼中楼的单条回复不显示。
+  /// 楼层号（保留参数兼容，紧凑流默认隐藏以减少元数据噪音）。
   final int? floor;
 
   final VoidCallback? onReply;
@@ -58,166 +58,132 @@ class CommentTile extends StatelessWidget {
   final VoidCallback? onLongPress;
   final bool nested;
 
-  /// 一级评论是否内联楼中楼预览 /「查看全部 N 条回复」入口。
-  ///
-  /// 楼中楼整页顶部的那条原评论要关掉它：整页下面就是
-  /// 「全部回复」列表，预览里的那几条回复会在页面上再出现一遍。
+  /// 一级评论是否内联楼中楼预览 /「共 N 条回复」入口。
   final bool showReplies;
 
-  /// 一级评论的排版；楼中楼里的单条回复固定用小卡片。
+  /// 保留样式枚举参数以兼容设置页与既有调用点；当前统一走通栏紧凑流。
   final CommentStyle style;
 
-  /// 评论区松紧（设置里的「行距与留白」，1.0 是默认那套）。
-  ///
-  /// 只缩放**纵向**的楼间距与楼内留白；字号、头像与横向内边距都不动，
-  /// 所以拖到 160% 也不会把正文挤窄。
+  /// 评论区松紧（设置里的「行距与留白」，1.0 为默认）。
   final double spacing;
+
+  /// 是否在顶部画一条与正文左缘对齐（56px 缩进）的细分隔线。
+  final bool showDivider;
+
+  /// 左右内边距，默认 16px。
+  final double horizontalPadding;
 
   bool get _isAuthor => authorId.isNotEmpty && comment.user?.id == authorId;
 
   @override
   Widget build(BuildContext context) {
-    // 楼中楼里的单条回复保持小卡片，只有一级评论跟随「评论区样式」。
-    if (style == CommentStyle.merged && !nested) return _buildMerged(context);
-    return _buildCard(context);
-  }
-
-  Widget _buildCard(BuildContext context) {
-    final nameStyle = context.tuneText(
-      AppTextStyle.subheadline,
-      FontCategory.author,
-      emphasized: true,
-      fontSize: nested ? 14 : 15,
-      color: context.colorScheme.onSurface,
-    );
-    return Padding(
-      padding: EdgeInsets.only(bottom: (nested ? 8 : 10) * spacing),
-      child: HoboCard(
-        padding: EdgeInsets.fromLTRB(
-          nested ? 12 : 14,
-          (nested ? 10 : 12) * spacing,
-          nested ? 12 : 14,
-          (nested ? 6 : 6) * spacing,
-        ),
-        onLongPress: onLongPress,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _avatar(context),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _nameRow(
-                    context,
-                    showMeta: true,
-                    nameStyle: nameStyle,
-                  ),
-                ),
-              ],
-            ),
-            SizedBox(height: (nested ? 6 : 8) * spacing),
-            _content(context),
-            SizedBox(height: 4 * spacing),
-            _actions(context),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// 融合样式：没有卡片底，头像、昵称、正文、时间与点赞顺排，楼中楼收成一条圆角横条。
-  /// 字号与卡片样式及主微博保持同一套层级（主微博 16pt > 评论 15pt > 楼中楼 14pt > 元信息 12pt）。
-  Widget _buildMerged(BuildContext context) {
     final scheme = context.colorScheme;
+    final avatarSize = nested ? 28.0 : 30.0;
+    final dividerIndent = horizontalPadding + avatarSize + 10;
     final meta = _metaText();
     final replyTotal = comment.replyCount > 0
         ? comment.replyCount
         : comment.replies.length;
-    final nameStyle = context.tuneText(
-      AppTextStyle.subheadline,
-      FontCategory.author,
-      emphasized: true,
-      fontSize: 15,
-      color: scheme.onSurface,
-    );
+
     final bodyStyle = context.tuneText(
       AppTextStyle.subheadline,
-      FontCategory.comment,
-      fontSize: 15,
-      height: 1.45,
+      nested ? FontCategory.subcomment : FontCategory.comment,
+      fontSize: nested ? 14 : 14.5,
+      height: 1.54,
       color: scheme.onSurface,
     );
-    return GestureDetector(
+
+    final row = GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onLongPress: onLongPress,
+      onLongPress: onLongPress == null
+          ? null
+          : () {
+              Feedback.forLongPress(context);
+              onLongPress!();
+            },
       child: Padding(
-        padding: EdgeInsets.fromLTRB(0, 2 * spacing, 0, 16 * spacing),
+        padding: EdgeInsets.fromLTRB(
+          horizontalPadding,
+          (nested ? 10 : 12) * spacing,
+          horizontalPadding,
+          (nested ? 10 : 11) * spacing,
+        ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _avatar(context, size: 36),
+            Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: _avatar(context, size: avatarSize),
+            ),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _nameRow(context, showMeta: false, nameStyle: nameStyle),
-                  SizedBox(height: 5 * spacing),
-                  _content(context, bodyStyle: bodyStyle, inlineReplies: false),
-                  SizedBox(height: 6 * spacing),
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      if (meta.isNotEmpty)
-                        Expanded(
-                          child: Text(
-                            meta,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTextStyle.caption1
-                                .of(context)
-                                .copyWith(
-                                  fontSize: 12,
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                          ),
-                        )
-                      else
-                        const Spacer(),
+                      Expanded(child: _nameRow(context)),
                       const SizedBox(width: 8),
-                      // 融合样式不该少能力：卡片有的「回复」这里也补齐，
-                      // 两颗按钮都带固定计数位，所以在每一楼都停在同一列。
-                      if (onReply != null) ...[
-                        _MergedReplyButton(total: replyTotal, onTap: onReply!),
-                        const SizedBox(width: 4),
-                      ],
-                      _MergedLikeButton(
+                      _CompactLikeButton(
                         likes: comment.likes,
                         liked: comment.liked,
                         onTap: onLike,
                       ),
                     ],
                   ),
+                  SizedBox(height: 3 * spacing),
+                  _content(context, bodyStyle: bodyStyle),
+                  SizedBox(height: 5 * spacing),
+                  Row(
+                    children: [
+                      if (meta.isNotEmpty)
+                        Flexible(
+                          child: Text(
+                            meta,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTextStyle.caption1.of(context).copyWith(
+                              fontSize: 12,
+                              color: scheme.onSurfaceVariant.withValues(
+                                alpha: 0.78,
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (onReply != null) ...[
+                        if (meta.isNotEmpty) const SizedBox(width: 12),
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: onReply,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 2,
+                              vertical: 2,
+                            ),
+                            child: Text(
+                              '回复',
+                              style: AppTextStyle.caption1.of(context).copyWith(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                   if (showReplies &&
+                      !nested &&
                       (replyTotal > 0 || comment.replies.isNotEmpty)) ...[
-                    SizedBox(height: 8 * spacing),
-                    // 与卡片样式同一份楼中楼预览：最多三行回复 +「查看全部 N 条回复」。
-                    // 只拉到计数、还没拉到预览时，退回原来那条「查看全部」横条。
-                    if (comment.replies.isNotEmpty)
-                      _ReplyBlock(
-                        replies: comment.replies,
-                        total: replyTotal,
-                        authorId: authorId,
-                        onOpenReplies: onOpenReplies,
-                        level: SurfaceLevel.page,
-                      )
-                    else if (onOpenReplies != null)
-                      _RepliesBar(
-                        total: replyTotal,
-                        onPressed: onOpenReplies,
-                        level: SurfaceLevel.page,
-                      ),
+                    SizedBox(height: 7 * spacing),
+                    _SubReplyRail(
+                      replies: comment.replies,
+                      total: replyTotal,
+                      authorId: authorId,
+                      onOpenReplies: onOpenReplies,
+                    ),
                   ],
                 ],
               ),
@@ -226,17 +192,34 @@ class CommentTile extends StatelessWidget {
         ),
       ),
     );
+
+    if (!showDivider) return row;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.only(
+            left: dividerIndent,
+            right: horizontalPadding,
+          ),
+          child: ColoredBox(
+            color: scheme.outlineVariant.withValues(alpha: 0.45),
+            child: const SizedBox(height: 0.6),
+          ),
+        ),
+        row,
+      ],
+    );
   }
 
-  Widget _avatar(BuildContext context, {double? size}) {
+  Widget _avatar(BuildContext context, {required double size}) {
     final user = comment.user;
-    final side = size ?? (nested ? 30.0 : 36.0);
     final url = user?.avatar ?? '';
-    // 没头像的账号（以及设置里的预览样例）给一颗首字圆片，别留一个空洞。
     final Widget avatar = url.isEmpty
         ? Container(
-            width: side,
-            height: side,
+            width: size,
+            height: size,
             alignment: Alignment.center,
             decoration: ShapeDecoration(
               color: context.colorScheme.surfaceContainerHighest,
@@ -247,107 +230,67 @@ class CommentTile extends StatelessWidget {
                   ? user.name.substring(0, 1)
                   : '评',
               style: TextStyle(
-                fontSize: side * 0.4,
+                fontSize: size * 0.42,
                 fontWeight: FontWeight.w600,
                 color: context.colorScheme.onSurfaceVariant,
               ),
             ),
           )
-        : Avatar(url: url, size: side);
+        : Avatar(url: url, size: size);
     if (user == null) return avatar;
     return GestureDetector(onTap: () => onUser?.call(user), child: avatar);
   }
 
-  Widget _nameRow(
-    BuildContext context, {
-    required bool showMeta,
-    TextStyle? nameStyle,
-  }) {
+  Widget _nameRow(BuildContext context) {
     final scheme = context.colorScheme;
     final user = comment.user;
-    final meta = _metaText();
-    final style =
-        nameStyle ??
-        context.tuneText(
-          AppTextStyle.subheadline,
-          FontCategory.author,
-          emphasized: true,
-          fontSize: nested ? 14 : 15,
-          color: scheme.onSurface,
-        );
+    final style = context.tuneText(
+      AppTextStyle.subheadline,
+      FontCategory.author,
+      emphasized: true,
+      fontSize: nested ? 12.5 : 13,
+      color: scheme.onSurfaceVariant,
+    );
     return GestureDetector(
       onTap: user == null ? null : () => onUser?.call(user),
       behavior: HitTestBehavior.opaque,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
         children: [
-          Row(
-            children: [
-              Flexible(
-                child: Text(
-                  user?.name.isNotEmpty == true ? user!.name : '评论',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: style,
-                ),
-              ),
-              if (user?.verified == true) ...[
-                const SizedBox(width: 4),
-                const VerifiedBadge(size: 13),
-              ],
-              if (user != null && user.membership != Membership.none) ...[
-                const SizedBox(width: 4),
-                MemberBadge(svip: user.membership == Membership.svip),
-              ],
-              if (_isAuthor) ...[
-                const SizedBox(width: 6),
-                const _AuthorBadge(),
-              ],
-            ],
-          ),
-          if (showMeta && meta.isNotEmpty) ...[
-            const SizedBox(height: 3),
-            Text(
-              meta,
+          Flexible(
+            child: Text(
+              user?.name.isNotEmpty == true ? user!.name : '评论',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: AppTextStyle.caption1
-                  .of(context)
-                  .copyWith(fontSize: 12, color: scheme.onSurfaceVariant),
+              style: style,
             ),
+          ),
+          if (user?.verified == true) ...[
+            const SizedBox(width: 4),
+            const VerifiedBadge(size: 12),
+          ],
+          if (_isAuthor) ...[
+            const SizedBox(width: 5),
+            const _AuthorBadge(),
           ],
         ],
       ),
     );
   }
 
-  Widget _content(
-    BuildContext context, {
-    TextStyle? bodyStyle,
-    bool inlineReplies = true,
-  }) {
+  Widget _content(BuildContext context, {required TextStyle bodyStyle}) {
     final scheme = context.colorScheme;
-    final style =
-        bodyStyle ??
-        context.tuneText(
-          AppTextStyle.subheadline,
-          nested ? FontCategory.subcomment : FontCategory.comment,
-          fontSize: nested ? 14 : 15,
-          height: 1.45,
-          color: scheme.onSurface,
-        );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         WeiboText(
           html: comment.textHtml,
-          style: style,
+          style: bodyStyle,
+          linkColor: scheme.primary.withValues(alpha: 0.84),
           onLink: onLink,
           maxLines: 40,
         ),
         if (comment.pics.isNotEmpty) ...[
           const SizedBox(height: 8),
-          // 评论配图比正文小一号，长按也能存原图。
           PicGrid(
             pics: comment.pics,
             heroScope: comment.id.isNotEmpty ? 'c:${comment.id}' : null,
@@ -358,7 +301,7 @@ class CommentTile extends StatelessWidget {
           ),
         ],
         if (!nested && comment.reply != null) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           WeiboText(
             html: _replyHtml(comment.reply!),
             maxLines: 3,
@@ -367,52 +310,11 @@ class CommentTile extends StatelessWidget {
               AppTextStyle.footnote,
               FontCategory.subcomment,
               fontSize: 12.5,
-              height: 1.4,
+              height: 1.44,
               color: scheme.onSurfaceVariant,
             ),
           ),
         ],
-        if (showReplies &&
-            inlineReplies &&
-            !nested &&
-            comment.replies.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          _ReplyBlock(
-            replies: comment.replies,
-            total: comment.replyCount,
-            authorId: authorId,
-            onOpenReplies: onOpenReplies,
-          ),
-        ] else if (showReplies &&
-            inlineReplies &&
-            !nested &&
-            comment.replyCount > 0 &&
-            onOpenReplies != null) ...[
-          // 只有计数、预览还没拉到时，两种样式给同一个入口，不会一种有、一种没有。
-          const SizedBox(height: 8),
-          _RepliesBar(total: comment.replyCount, onPressed: onOpenReplies),
-        ],
-      ],
-    );
-  }
-
-  Widget _actions(BuildContext context) {
-    final scheme = context.colorScheme;
-    // 「赞」与「回复」两颗按钮的宽度由固定计数位保证恒定：没有赞数、1 位、2 位
-    // 都占同样宽度，所以「回复」在每一楼都停在同一列（TiebaFrosted 1.4.2 同款）。
-    return Row(
-      children: [
-        _CommentAction(
-          glyph: HoboGlyphs.like,
-          label: '赞',
-          count: comment.likes,
-          active: comment.liked,
-          activeColor: scheme.error,
-          animateFill: true,
-          onTap: onLike,
-        ),
-        const SizedBox(width: 10),
-        _CommentAction(glyph: HoboGlyphs.comment, label: '回复', onTap: onReply),
       ],
     );
   }
@@ -429,20 +331,13 @@ class CommentTile extends StatelessWidget {
 
   String _metaText() {
     final parts = <String>[
-      if (floor != null && !nested) '$floor楼',
       if (comment.createdAt.isNotEmpty) formatWeiboTime(comment.createdAt),
-      if (comment.source.isNotEmpty) comment.source,
-      if (comment.region.isNotEmpty) '来自 ${comment.region}',
+      if (comment.region.isNotEmpty) comment.region,
+      if (comment.region.isEmpty && comment.source.isNotEmpty) comment.source,
     ];
     return parts.where((part) => part.isNotEmpty).join(' · ');
   }
 }
-
-/// 计数位的固定宽度：没有计数、1 位、2 位都占同样横向空间。
-///
-/// 没有它，「赞」和「回复」会因为赞数位数不同而每楼错开几像素，
-/// 一列看下来像没对齐（TiebaFrosted 1.4.2 的评论区对齐修法）。
-const double _countSlotWidth = 18;
 
 /// 数字展示：万/亿 这种短写法，避免长数字把按钮撑开。
 String formatCountOf(int value) {
@@ -452,116 +347,9 @@ String formatCountOf(int value) {
   return '${text.endsWith('.0') ? text.substring(0, text.length - 2) : text}万';
 }
 
-class _CountSlot extends StatelessWidget {
-  const _CountSlot({this.child});
-
-  final Widget? child;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: _countSlotWidth,
-      child: child == null
-          ? null
-          : Align(alignment: AlignmentDirectional.centerStart, child: child),
-    );
-  }
-}
-
-/// 楼层卡片底部那排胶囊按钮：图标 + 计数，激活时整颗变色。
-class _CommentAction extends StatelessWidget {
-  const _CommentAction({
-    required this.glyph,
-    required this.label,
-    this.count = 0,
-    this.active = false,
-    this.animateFill = false,
-    this.activeColor,
-    this.onTap,
-  });
-
-  final Glyph glyph;
-  final String label;
-
-  /// 计数：0 也占住那个字位，别让按钮随数字位数变宽。
-  final int count;
-  final bool active;
-  final bool animateFill;
-  final Color? activeColor;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = context.colorScheme;
-    final color = active
-        ? (activeColor ?? scheme.primary)
-        : scheme.onSurfaceVariant;
-    return PressScale(
-      scale: 0.94,
-      enabled: onTap != null,
-      child: PressSurface(
-        fill: const Color(0x00000000),
-        shape: AppShape.full,
-        onPressed: onTap,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 34, minWidth: 44),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconTheme.merge(
-                  data: IconThemeData(size: 16, color: color),
-                  child: !animateFill || context.disableAnimations
-                      ? GlyphIcon(glyph, fill: active ? 1 : 0)
-                      : AnimatedGlyph(glyph: glyph, filled: active),
-                ),
-                const SizedBox(width: 5),
-                Text(
-                  label,
-                  style: AppTextStyle.footnote
-                      .of(context)
-                      .copyWith(
-                        color: color,
-                        fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                      ),
-                ),
-                _CountSlot(
-                  child: count > 0
-                      ? Text(
-                          formatCountOf(count),
-                          maxLines: 1,
-                          style: AppTextStyle.footnote
-                              .of(context)
-                              .copyWith(
-                                color: color,
-                                fontWeight: active
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
-                              ),
-                        )
-                      : null,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 楼中楼卡片的底色：半透明中性灰。
-///
-/// 关键在**半透明**：它直接和身后那层混色，不预先算成某个具体的 surface 值。
-/// 之前用「surface 叠一档不透明灰」，而 `surface` 比页面底色还亮，算出来的颜色
-/// 和页面只差几个色阶——块看着就像没有背景，而「查看全部」那条横条用的是另一套
-/// 取色反而看得见，于是出现"展开后底色没了"。半透明灰压在页面、卡面或 Monet 染过
-/// 的面上，都稳定地深一档（深色主题亮一档）。
+/// 保留旧工具函数导出以兼容其它页面的引用。
 Color neutralBlockFill(ColorScheme scheme, {Color? behind}) {
   final base = behind ?? scheme.surface;
-  // 半透明中性灰叠在「身后那一层的真实底色」上：浅色压暗一成、深色提亮一成。
-  // 不预先算成某个 surface 值，所以压在页面、卡面、Monet 染过的面上都不会隐形。
   return Color.alphaBlend(
     scheme.brightness == Brightness.dark
         ? const Color(0x1FFFFFFF)
@@ -570,7 +358,7 @@ Color neutralBlockFill(ColorScheme scheme, {Color? behind}) {
   );
 }
 
-/// 楼中楼卡片的形状：圆角 + 主色描边。横条与展开后的块共用，保证是同一个面。
+/// 保留旧工具函数导出以兼容其它页面的引用。
 OutlinedBorder replyCardShape(ColorScheme scheme) => AppShape.all(AppCorner.md)
     .copyWith(
       side: BorderSide(
@@ -579,14 +367,65 @@ OutlinedBorder replyCardShape(ColorScheme scheme) => AppShape.all(AppCorner.md)
       ),
     );
 
-/// 楼中楼预览：比卡片再深一档的圆角块，蓝名前缀，底部「查看全部 N 条回复」。
-class _ReplyBlock extends StatelessWidget {
-  const _ReplyBlock({
+/// 昵称行右上角的紧凑点赞按钮：小图标 + 弱色数字，0 计数不占位。
+class _CompactLikeButton extends StatelessWidget {
+  const _CompactLikeButton({
+    required this.likes,
+    required this.liked,
+    this.onTap,
+  });
+
+  final int likes;
+  final bool liked;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final color = liked
+        ? scheme.error
+        : scheme.onSurfaceVariant.withValues(alpha: 0.78);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconTheme.merge(
+              data: IconThemeData(size: 14, color: color),
+              child: context.disableAnimations
+                  ? GlyphIcon(HoboGlyphs.like, fill: liked ? 1 : 0)
+                  : AnimatedGlyph(glyph: HoboGlyphs.like, filled: liked),
+            ),
+            if (likes > 0) ...[
+              const SizedBox(width: 4),
+              Text(
+                formatCountOf(likes),
+                maxLines: 1,
+                style: AppTextStyle.caption1.of(context).copyWith(
+                  fontSize: 12,
+                  color: color,
+                  fontWeight: liked ? FontWeight.w600 : FontWeight.w400,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 楼中楼预览：去掉重灰圆角盒子，改为 2px 左侧细竖线紧凑列表。
+class _SubReplyRail extends StatelessWidget {
+  const _SubReplyRail({
     required this.replies,
     required this.total,
     required this.authorId,
     this.onOpenReplies,
-    this.level = SurfaceLevel.card,
   });
 
   final List<Comment> replies;
@@ -594,116 +433,90 @@ class _ReplyBlock extends StatelessWidget {
   final String authorId;
   final VoidCallback? onOpenReplies;
 
-  /// 这一块铺在什么底色之上：卡片样式铺在卡面上（[SurfaceLevel.card]），
-  /// 融合样式直接铺在页面底色上（[SurfaceLevel.page]）。
-  ///
-  /// 块色取的是这个层级的下一档。融合样式若仍按 card 起跳，浅色主题下
-  /// `block` 与 `page` 是同一个颜色，看起来就像「楼中楼没有背景」。
-  final SurfaceLevel level;
-
   @override
   Widget build(BuildContext context) {
-    return SurfaceScope(
-      level: level,
-      child: Builder(
-        builder: (context) {
-          final scheme = context.colorScheme;
-          // 按「身后那一层的真实底色」算半透明中性灰：浅色压暗一成、深色提亮一成。
-          final fill = neutralBlockFill(scheme, behind: level.colorOf(scheme));
-          final shape = replyCardShape(scheme);
-          final bodyStyle = context.tuneText(
-            AppTextStyle.subheadline,
-            FontCategory.subcomment,
-            fontSize: 14,
-            height: 1.42,
-            color: scheme.onSurface,
-          );
-          final nameStyle = context.tuneText(
-            AppTextStyle.subheadline,
-            FontCategory.author,
-            emphasized: true,
-            fontSize: 14,
-            height: 1.42,
-            color: scheme.primary,
-          );
-          // 撑满正文宽度：块里是几行长短不一的回复，按内容收缩的话每层卡片
-          // 宽窄都不一样，一列看下来像没对齐。
-          return SizedBox(
-            width: double.infinity,
-            // 底色两层保险：外层 DecoratedBox 直接画色，内层按压面只管水波/描边。
-            // 这样即使 PressSurface 的填色被某个主题/动画吃掉，块也不会隐形。
-            child: DecoratedBox(
-              decoration: ShapeDecoration(color: fill, shape: shape),
-              child: PressSurface(
-                fill: fill,
-                shape: shape,
-                // 按压面默认是「围着内容收紧」的，这里要整块铺满、字从左边起排。
-                childFills: true,
-                onPressed: onOpenReplies,
-                child: Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (var i = 0; i < replies.take(3).length; i++) ...[
-                        if (i > 0) const SizedBox(height: 6),
-                        SizedBox(
-                          width: double.infinity,
-                          child: Text.rich(
-                            TextSpan(
-                              children: [
-                                TextSpan(
-                                  text: replies[i].user?.name ?? '',
-                                  style: nameStyle,
-                                ),
-                                if (authorId.isNotEmpty &&
-                                    replies[i].user?.id == authorId)
-                                  TextSpan(
-                                    text: ' 楼主',
-                                    style: nameStyle.copyWith(
-                                      fontSize:
-                                          (nameStyle.fontSize ?? 14) * 0.82,
-                                    ),
-                                  ),
-                                if (replies[i].reply?.user?.name.isNotEmpty ==
-                                    true)
-                                  TextSpan(
-                                    text: ' 回复 ${replies[i].reply!.user!.name}',
-                                    style: bodyStyle.copyWith(
-                                      color: scheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                TextSpan(text: '：', style: bodyStyle),
-                                TextSpan(
-                                  text: replies[i].plainText,
-                                  style: bodyStyle,
-                                ),
-                              ],
-                            ),
-                            maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.start,
-                          ),
-                        ),
-                      ],
-                      if (total > replies.take(3).length ||
-                          replies.isEmpty) ...[
-                        if (replies.isNotEmpty) const SizedBox(height: 6),
-                        Text(
-                          replies.isEmpty ? '查看 $total 条回复' : '查看全部 $total 条回复',
-                          style: AppTextStyle.footnote
-                              .of(context, emphasized: true)
-                              .copyWith(color: scheme.primary),
-                        ),
-                      ],
-                    ],
+    final scheme = context.colorScheme;
+    final accent = scheme.primary.withValues(alpha: 0.88);
+    final shown = replies.take(3).toList();
+    final bodyStyle = context.tuneText(
+      AppTextStyle.subheadline,
+      FontCategory.subcomment,
+      fontSize: 13,
+      height: 1.48,
+      color: scheme.onSurfaceVariant,
+    );
+    final nameStyle = context.tuneText(
+      AppTextStyle.subheadline,
+      FontCategory.author,
+      emphasized: false,
+      fontSize: 13,
+      height: 1.48,
+      color: accent,
+    ).copyWith(fontWeight: FontWeight.w500);
+
+    final rail = Container(
+      width: double.infinity,
+      padding: const EdgeInsets.only(left: 10),
+      decoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.72),
+            width: 2,
+          ),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (var i = 0; i < shown.length; i++) ...[
+            if (i > 0) const SizedBox(height: 4),
+            Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: shown[i].user?.name ?? '',
+                    style: nameStyle,
                   ),
-                ),
+                  if (authorId.isNotEmpty && shown[i].user?.id == authorId)
+                    TextSpan(
+                      text: ' 博主',
+                      style: nameStyle.copyWith(
+                        fontSize: (nameStyle.fontSize ?? 13) * 0.84,
+                      ),
+                    ),
+                  if (shown[i].reply?.user?.name.isNotEmpty == true)
+                    TextSpan(
+                      text: ' 回复 ${shown[i].reply!.user!.name}',
+                      style: bodyStyle,
+                    ),
+                  TextSpan(text: '：', style: bodyStyle),
+                  TextSpan(text: shown[i].plainText, style: bodyStyle),
+                ],
+              ),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+          if (total > shown.length || shown.isEmpty) ...[
+            if (shown.isNotEmpty) const SizedBox(height: 4),
+            Text(
+              shown.isEmpty ? '共 $total 条回复' : '共 $total 条回复',
+              style: AppTextStyle.caption1.of(context).copyWith(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: accent,
               ),
             ),
-          );
-        },
+          ],
+        ],
       ),
+    );
+
+    if (onOpenReplies == null) return rail;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onOpenReplies,
+      child: rail,
     );
   }
 }
@@ -721,165 +534,11 @@ class _AuthorBadge extends StatelessWidget {
       ),
       child: Text(
         '博主',
-        style: AppTextStyle.caption2
-            .of(context)
-            .copyWith(
-              fontSize: 9.5,
-              height: 1.1,
-              fontWeight: FontWeight.w600,
-              color: context.colorScheme.primary,
-            ),
-      ),
-    );
-  }
-}
-
-/// 融合样式的回复：与点赞同一套「文字 + 固定计数位 + 图标」的排法。
-class _MergedReplyButton extends StatelessWidget {
-  const _MergedReplyButton({required this.total, required this.onTap});
-
-  final int total;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = context.colorScheme.onSurfaceVariant;
-    final style = AppTextStyle.caption1
-        .of(context)
-        .copyWith(fontSize: 12, color: color);
-    return PressScale(
-      scale: 0.94,
-      child: PressSurface(
-        fill: const Color(0x00000000),
-        shape: AppShape.full,
-        onPressed: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('回复', style: style),
-              _CountSlot(
-                child: total > 0
-                    ? Text(formatCountOf(total), maxLines: 1, style: style)
-                    : null,
-              ),
-              const SizedBox(width: 4),
-              GlyphIcon(HoboGlyphs.comment, size: 16, color: color),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 融合样式的点赞：文字在前、拇指在后，贴在同一行右端（与 TiebaFrosted 一致）。
-class _MergedLikeButton extends StatelessWidget {
-  const _MergedLikeButton({
-    required this.likes,
-    required this.liked,
-    this.onTap,
-  });
-
-  final int likes;
-  final bool liked;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = context.colorScheme;
-    final color = liked ? scheme.error : scheme.onSurfaceVariant;
-    return PressScale(
-      scale: 0.94,
-      enabled: onTap != null,
-      child: PressSurface(
-        fill: const Color(0x00000000),
-        shape: AppShape.full,
-        onPressed: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '赞',
-                style: AppTextStyle.caption1
-                    .of(context)
-                    .copyWith(fontSize: 12, color: color),
-              ),
-              _CountSlot(
-                child: likes > 0
-                    ? Text(
-                        formatCountOf(likes),
-                        maxLines: 1,
-                        style: AppTextStyle.caption1
-                            .of(context, emphasized: liked)
-                            .copyWith(fontSize: 12, color: color),
-                      )
-                    : null,
-              ),
-              const SizedBox(width: 4),
-              if (context.disableAnimations)
-                GlyphIcon(
-                  HoboGlyphs.like,
-                  size: 16,
-                  color: color,
-                  fill: liked ? 1 : 0,
-                )
-              else
-                IconTheme(
-                  data: IconThemeData(size: 16, color: color),
-                  child: AnimatedGlyph(glyph: HoboGlyphs.like, filled: liked),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 融合样式的楼中楼入口：一条铺满的圆角横条，取代卡片里的预览块。
-/// 「查看全部 N 条回复」入口：和展开后的楼中楼块**是同一张卡**——
-/// 同底色、同描边、同圆角。这样预览数据没回来时看到的这一条，与拉到数据后
-/// 展开的块是同一个面，不会出现「展开后底色不见了」。
-class _RepliesBar extends StatelessWidget {
-  const _RepliesBar({
-    required this.total,
-    this.onPressed,
-    this.level = SurfaceLevel.card,
-  });
-
-  final int total;
-  final VoidCallback? onPressed;
-
-  /// 与 [_ReplyBlock] 同义：这一条铺在什么底色之上。
-  final SurfaceLevel level;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = context.colorScheme;
-    final fill = neutralBlockFill(scheme, behind: level.colorOf(scheme));
-    final shape = replyCardShape(scheme);
-    return SizedBox(
-      width: double.infinity,
-      child: DecoratedBox(
-        decoration: ShapeDecoration(color: fill, shape: shape),
-        child: PressSurface(
-          fill: fill,
-          shape: shape,
-          onPressed: onPressed,
-          childFills: true,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            child: Text(
-              '查看全部 $total 条回复',
-              style: AppTextStyle.footnote
-                  .of(context, emphasized: true)
-                  .copyWith(color: scheme.primary),
-            ),
-          ),
+        style: AppTextStyle.caption2.of(context).copyWith(
+          fontSize: 9.5,
+          height: 1.1,
+          fontWeight: FontWeight.w600,
+          color: context.colorScheme.primary,
         ),
       ),
     );
