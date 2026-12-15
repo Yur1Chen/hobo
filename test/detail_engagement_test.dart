@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,6 +12,7 @@ import 'package:hobo/data/store.dart';
 import 'package:hobo/ui/localizations.dart';
 import 'package:hobo/ui/pages/detail_page.dart';
 import 'package:hobo/ui/theme.dart';
+import 'package:hobo/ui/widgets/status_card.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -53,15 +55,27 @@ class _FakeDetailRepo extends Repo {
   final List<bool> repostForces = [];
   final List<bool> likeForces = [];
   Status detailStatus = _status;
+  Status? cachedDetailStatus;
   String? fullText;
   final List<String> fullTextIds = [];
+  Completer<Status?>? detailCompleter;
+  Completer<String?>? fullTextCompleter;
 
   @override
-  Future<Status?> detail(String id, {bool force = false}) async => detailStatus;
+  Future<Status?> cachedDetail(String id) async => cachedDetailStatus;
+
+  @override
+  Future<Status?> detail(String id, {bool force = false}) async {
+    final pending = detailCompleter;
+    if (pending != null) return pending.future;
+    return detailStatus;
+  }
 
   @override
   Future<String?> statusFullText(String id, {bool force = false}) async {
     fullTextIds.add(id);
+    final pending = fullTextCompleter;
+    if (pending != null) return pending.future;
     return fullText;
   }
 
@@ -329,7 +343,10 @@ void main() {
       if (tmp.existsSync()) tmp.deleteSync(recursive: true);
     });
 
-    Widget host(Widget child) => MultiProvider(
+    Widget host(
+      Widget child, {
+      GlobalKey<NavigatorState>? navigatorKey,
+    }) => MultiProvider(
       providers: [
         Provider<Store>.value(value: store),
         ChangeNotifierProvider<Settings>.value(value: settings),
@@ -343,6 +360,7 @@ void main() {
           viewPadding: EdgeInsets.only(top: 44, bottom: 24),
         ),
         child: PrismApp(
+          navigatorKey: navigatorKey,
           theme: hoboTheme(brightness: Brightness.light, accentArgb: 0),
           localizationsDelegates: HoboUiLocalizations.delegates,
           supportedLocales: const [Locale('zh', 'CN')],
@@ -580,6 +598,109 @@ void main() {
         find.text('没有更多评论了', skipOffstage: false),
         findsOneWidget,
       );
+    });
+
+    testWidgets('长微博全文回源期间不提前铺配图、无 AnimatedSize，且并行全文不被截断详情覆盖', (
+      tester,
+    ) async {
+      const pic = Pic(thumb: '', large: '', width: 800, height: 600);
+      const truncated = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '截断预览...<a href="/status/100">全文</a>',
+        createdAt: '',
+        source: '',
+        user: User(id: 'u1', name: '作者'),
+        media: [StatusMedia.pic(pic)],
+      );
+      final detailCompleter = Completer<Status?>();
+      final fullTextCompleter = Completer<String?>();
+      repo.detailCompleter = detailCompleter;
+      repo.fullTextCompleter = fullTextCompleter;
+
+      await tester.pumpWidget(
+        host(
+          const DetailPage(statusId: '100', mid: '100', status: truncated),
+        ),
+      );
+      await tester.pump();
+
+      // 全文尚未就位：并行请求已发出，不提前渲染配图，且主贴不含 AnimatedSize。
+      expect(repo.fullTextIds, contains('100'));
+      expect(find.text('正在展开全文…'), findsOneWidget);
+      expect(find.byType(StatusMediaView), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(StatusCard),
+          matching: find.byType(AnimatedSize),
+        ),
+        findsNothing,
+      );
+
+      // 全文先返回：正文与配图同帧出现。
+      fullTextCompleter.complete('这是完整的长微博正文内容');
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('这是完整的长微博正文内容', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('正在展开全文…'), findsNothing);
+      expect(find.byType(StatusMediaView), findsOneWidget);
+
+      // 详情接口稍后返回截断版：不得覆盖已展开的完整正文。
+      detailCompleter.complete(truncated);
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('这是完整的长微博正文内容', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.byType(StatusMediaView), findsOneWidget);
+    });
+
+    testWidgets('长微博推入详情路由时由 ArrivalHold 等全文就位后再滑出', (tester) async {
+      const pic = Pic(thumb: '', large: '', width: 800, height: 600);
+      const truncated = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '截断预览...<a href="/status/100">全文</a>',
+        createdAt: '',
+        source: '',
+        user: User(id: 'u1', name: '作者'),
+        media: [StatusMedia.pic(pic)],
+      );
+      final detailCompleter = Completer<Status?>();
+      final fullTextCompleter = Completer<String?>();
+      repo.detailCompleter = detailCompleter;
+      repo.fullTextCompleter = fullTextCompleter;
+
+      final navKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        host(const SizedBox.shrink(), navigatorKey: navKey),
+      );
+      await tester.pumpAndSettle();
+
+      late CardPageRoute<void> route;
+      route = CardPageRoute<void>(
+        builder: (_) =>
+            const DetailPage(statusId: '100', mid: '100', status: truncated),
+      );
+      unawaited(navKey.currentState!.push(route));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // 100ms 时全文尚未返回，ArrivalHold 把路由转场按在 0。
+      expect(route.animation!.value, 0.0);
+
+      fullTextCompleter.complete('推入前已经就位的完整正文');
+      detailCompleter.complete(truncated);
+      await tester.pumpAndSettle();
+
+      expect(route.animation!.value, 1.0);
+      expect(
+        find.textContaining('推入前已经就位的完整正文', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.byType(StatusMediaView), findsOneWidget);
     });
   });
 }

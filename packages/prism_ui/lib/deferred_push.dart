@@ -12,7 +12,7 @@ const arrivalHoldLimit = Duration(milliseconds: 200);
 mixin DeferredPushRouteMixin<T> on TransitionRoute<T> {
   _TickerCapture? _vsync;
   var _takesHolds = false;
-  List<Completer<void>>? _arrivalHolds;
+  List<({Completer<void> hold, Duration limit})>? _arrivalHolds;
 
   @override
   AnimationController createAnimationController() {
@@ -39,9 +39,13 @@ mixin DeferredPushRouteMixin<T> on TransitionRoute<T> {
     SchedulerBinding.instance.addPostFrameCallback((_) async {
       _takesHolds = false;
       if (holds.isNotEmpty) {
+        var limit = Duration.zero;
+        for (final entry in holds) {
+          if (entry.limit > limit) limit = entry.limit;
+        }
         await Future.wait([
-          for (final hold in holds) hold.future,
-        ]).timeout(arrivalHoldLimit, onTimeout: () => const []);
+          for (final entry in holds) entry.hold.future,
+        ]).timeout(limit, onTimeout: () => const []);
         if (!context.mounted) {
           return;
         }
@@ -54,13 +58,19 @@ mixin DeferredPushRouteMixin<T> on TransitionRoute<T> {
 }
 
 /// Holds the transition of its page's route, and of the sheets carrying it,
-/// until [ready], for at most [arrivalHoldLimit].
+/// until [ready], for at most [limit] (defaults to [arrivalHoldLimit]).
 /// Counts only in the first frame of a page its route pushed.
 class ArrivalHold extends StatefulWidget {
-  const ArrivalHold({super.key, required this.ready, required this.child});
+  const ArrivalHold({
+    super.key,
+    required this.ready,
+    required this.child,
+    this.limit,
+  });
 
   final bool ready;
   final Widget child;
+  final Duration? limit;
 
   @override
   State<ArrivalHold> createState() => _ArrivalHoldState();
@@ -89,7 +99,10 @@ class _ArrivalHoldState extends State<ArrivalHold> {
     if (heldRoutes.isNotEmpty) {
       final hold = _hold = Completer();
       for (final route in heldRoutes) {
-        route._arrivalHolds!.add(hold);
+        route._arrivalHolds!.add((
+          hold: hold,
+          limit: widget.limit ?? arrivalHoldLimit,
+        ));
       }
     }
   }

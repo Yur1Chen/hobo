@@ -193,6 +193,7 @@ class StatusCard extends StatelessWidget {
               ? scheme.primaryContainer.withValues(alpha: 0.22)
               : scheme.surface)
         : context.surfaceLevel.next.colorOf(scheme);
+    final hideMediaWhileExpanding = detail && expandingText;
 
     final topChildren = <Widget>[
       _Header(
@@ -204,8 +205,7 @@ class StatusCard extends StatelessWidget {
       ),
       // 正文区：非转发直接渲染；转发且当前博主写了字时只渲染当前博主这一段；
       // 当前博主纯转发没写字时跳过正文占位，避免无意义留白。
-      // 详情页包一层 ClipRect + AnimatedSize：长微博全文异步回来时平滑撑开，
-      // 下方的图片与视频顺势下移而不会在一帧内生硬瞬移。
+      // 详情页等待长微博全文时先不铺媒体，全文与图片同帧出现在最终位置。
       if (!hasRetweet) ...[
         const SizedBox(height: 10),
         _DetailExpandableText(
@@ -265,7 +265,7 @@ class StatusCard extends StatelessWidget {
         const SizedBox(height: 8),
         _VisibilityTag(label: status.visibility!.label),
       ],
-      if (status.media.isNotEmpty) ...[
+      if (status.media.isNotEmpty && !hideMediaWhileExpanding) ...[
         const SizedBox(height: 10),
         StatusMediaView(
           media: status.media,
@@ -280,7 +280,7 @@ class StatusCard extends StatelessWidget {
           onVideo: onVideo,
         ),
       ],
-      if (status.bigPic != null) ...[
+      if (status.bigPic != null && !hideMediaWhileExpanding) ...[
         const SizedBox(height: 10),
         _BigPicBlock(
           bigPic: status.bigPic!,
@@ -937,30 +937,23 @@ class _DetailExpandableText extends StatelessWidget {
   Widget build(BuildContext context) {
     if (!animate) return child;
     final scheme = context.colorScheme;
-    return ClipRect(
-      child: AnimatedSize(
-        duration: const Duration(milliseconds: 260),
-        curve: Curves.easeOutCubic,
-        alignment: Alignment.topCenter,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            child,
-            if (expanding)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(
-                  '正在展开全文…',
-                  style: AppTextStyle.caption1.of(context).copyWith(
-                    fontSize: 12,
-                    color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
-                  ),
-                ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        child,
+        if (expanding)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              '正在展开全文…',
+              style: AppTextStyle.caption1.of(context).copyWith(
+                fontSize: 12,
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
               ),
-          ],
-        ),
-      ),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -1824,18 +1817,32 @@ class _RetweetBlockState extends State<RetweetBlock> {
   bool _expanded = false;
   bool _overflow = false;
   bool _loading = false;
+  bool _fetching = false;
+  bool _startedDetailLoad = false;
   bool _loadFailed = false;
   String? _fullHtml;
 
   String get _displayHtml => _fullHtml ?? widget.status.textHtml;
 
+  bool get _needsDetailLoad =>
+      widget.detail &&
+      widget.autoLoadFullText &&
+      isTruncatedWeiboHtml(widget.status.textHtml);
+
   @override
   void initState() {
     super.initState();
-    if (widget.detail &&
-        widget.autoLoadFullText &&
-        isTruncatedWeiboHtml(widget.status.textHtml)) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _loadDetailFullText());
+    if (_needsDetailLoad) {
+      _loading = true;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_loading && !_startedDetailLoad) {
+      _startedDetailLoad = true;
+      _loadDetailFullText(syncInit: true);
     }
   }
 
@@ -1847,23 +1854,23 @@ class _RetweetBlockState extends State<RetweetBlock> {
       _expanded = false;
       _overflow = false;
       _loading = false;
+      _fetching = false;
+      _startedDetailLoad = false;
       _loadFailed = false;
       _fullHtml = null;
-      if (widget.detail &&
-          widget.autoLoadFullText &&
-          isTruncatedWeiboHtml(widget.status.textHtml)) {
-        WidgetsBinding.instance.addPostFrameCallback(
-          (_) => _loadDetailFullText(),
-        );
+      if (_needsDetailLoad) {
+        _loading = true;
+        _startedDetailLoad = true;
+        _loadDetailFullText(syncInit: true);
       }
     } else if (!oldWidget.detail &&
         widget.detail &&
         widget.autoLoadFullText &&
         _fullHtml == null &&
         isTruncatedWeiboHtml(_displayHtml)) {
-      WidgetsBinding.instance.addPostFrameCallback(
-        (_) => _loadDetailFullText(),
-      );
+      _loading = true;
+      _startedDetailLoad = true;
+      _loadDetailFullText(syncInit: true);
     }
   }
 
@@ -1873,14 +1880,30 @@ class _RetweetBlockState extends State<RetweetBlock> {
     return context.read<Repo>().statusFullText(targetId);
   }
 
-  Future<void> _loadDetailFullText() async {
-    if (!mounted || _loading || _fullHtml != null) return;
+  Future<void> _loadDetailFullText({bool syncInit = false}) async {
+    if (!mounted || _fetching || _fullHtml != null) return;
     final targetId = widget.status.id;
-    if (targetId.isEmpty) return;
-    setState(() {
+    if (targetId.isEmpty) {
+      if (_loading) {
+        if (syncInit) {
+          _loading = false;
+        } else {
+          setState(() => _loading = false);
+        }
+      }
+      return;
+    }
+    if (syncInit) {
+      _fetching = true;
       _loading = true;
       _loadFailed = false;
-    });
+    } else {
+      setState(() {
+        _fetching = true;
+        _loading = true;
+        _loadFailed = false;
+      });
+    }
     try {
       final text = await _fetchFullText(targetId);
       if (!mounted || widget.status.id != targetId) return;
@@ -1891,11 +1914,13 @@ class _RetweetBlockState extends State<RetweetBlock> {
         } else {
           _loadFailed = true;
         }
+        _fetching = false;
         _loading = false;
       });
     } on Object {
       if (!mounted || widget.status.id != targetId) return;
       setState(() {
+        _fetching = false;
         _loading = false;
         _loadFailed = true;
       });
@@ -2037,7 +2062,37 @@ class _RetweetBlockState extends State<RetweetBlock> {
     final collapsed = !widget.detail && !_expanded;
     final maxLines = collapsed ? (widget.promoted ? 8 : 6) : 400;
     final toggle = _buildTextToggle(context, scheme, collapsed: collapsed);
-    return GestureDetector(
+    final textContent = WeiboText(
+      key: ValueKey(widget.status.id),
+      html: _displayHtml,
+      style: context.tuneText(
+        AppTextStyle.body,
+        FontCategory.retweet,
+        fontSize: widget.promoted ? 14.5 : 14,
+        height: widget.promoted ? 1.58 : 1.52,
+        color: widget.promoted
+            ? scheme.onSurface
+            : scheme.onSurfaceVariant,
+      ),
+      linkColor: scheme.primary.withValues(alpha: 0.8),
+      maxLines: maxLines,
+      pillViewImageLinks: true,
+      onOverflowChanged: collapsed ? _handleOverflowChanged : null,
+      onLink: widget.onLink,
+      onLinkSegment: widget.onLink == null
+          ? null
+          : (url, text) {
+              if (isViewImageLink(text)) {
+                final pics = _viewImageTargets(status, url);
+                if (pics.isNotEmpty) {
+                  widget.onImage?.call(pics, 0);
+                  return;
+                }
+              }
+              widget.onLink?.call(url);
+            },
+    );
+    final content = GestureDetector(
       onTap: widget.onOpen,
       behavior: HitTestBehavior.opaque,
       child: ColoredBox(
@@ -2081,41 +2136,15 @@ class _RetweetBlockState extends State<RetweetBlock> {
                   ],
                 ),
               if (authorName.isNotEmpty) const SizedBox(height: 4),
-              AnimatedSize(
-                duration: const Duration(milliseconds: 220),
-                curve: Curves.easeOutCubic,
-                alignment: Alignment.topCenter,
-                child: WeiboText(
-                  key: ValueKey(widget.status.id),
-                  html: _displayHtml,
-                  style: context.tuneText(
-                    AppTextStyle.body,
-                    FontCategory.retweet,
-                    fontSize: widget.promoted ? 14.5 : 14,
-                    height: widget.promoted ? 1.58 : 1.52,
-                    color: widget.promoted
-                        ? scheme.onSurface
-                        : scheme.onSurfaceVariant,
-                  ),
-                  linkColor: scheme.primary.withValues(alpha: 0.8),
-                  maxLines: maxLines,
-                  pillViewImageLinks: true,
-                  onOverflowChanged: collapsed ? _handleOverflowChanged : null,
-                  onLink: widget.onLink,
-                  onLinkSegment: widget.onLink == null
-                      ? null
-                      : (url, text) {
-                          if (isViewImageLink(text)) {
-                            final pics = _viewImageTargets(status, url);
-                            if (pics.isNotEmpty) {
-                              widget.onImage?.call(pics, 0);
-                              return;
-                            }
-                          }
-                          widget.onLink?.call(url);
-                        },
+              if (widget.detail)
+                textContent
+              else
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.topCenter,
+                  child: textContent,
                 ),
-              ),
               if (toggle != null) ...[
                 const SizedBox(height: 2),
                 toggle,
@@ -2133,7 +2162,7 @@ class _RetweetBlockState extends State<RetweetBlock> {
                   ),
                 ),
               ],
-              if (status.media.isNotEmpty) ...[
+              if (status.media.isNotEmpty && !(widget.detail && _loading)) ...[
                 const SizedBox(height: 8),
                 StatusMediaView(
                   media: status.media,
@@ -2152,6 +2181,12 @@ class _RetweetBlockState extends State<RetweetBlock> {
           ),
         ),
       ),
+    );
+    if (!widget.detail) return content;
+    return ArrivalHold(
+      ready: !_loading,
+      limit: const Duration(milliseconds: 400),
+      child: content,
     );
   }
 }

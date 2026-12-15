@@ -48,6 +48,7 @@ class _DetailPageState extends State<DetailPage> {
   Status? _status;
   bool _loading = true;
   bool _expandingFullText = false;
+  bool _started = false;
   bool _loadingComments = true;
   bool _loadingMore = false;
   bool _end = false;
@@ -101,7 +102,17 @@ class _DetailPageState extends State<DetailPage> {
       _loading = false;
       _expandingFullText = _looksTruncated(prefill);
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) => _loadAll());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    unawaited(_loadStatus());
+    scheduleMicrotask(() {
+      if (mounted) unawaited(_loadComments());
+    });
   }
 
   Future<void> _loadAll() async {
@@ -274,34 +285,79 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _loadStatus() async {
     final repo = context.read<Repo>();
     final request = ++_statusRequest;
-    // 若缓存里已有这条微博的完整详情，先用缓存立刻铺出全文，减少首屏跳动。
-    if (_expandingFullText) {
-      try {
-        final cached = await repo.cachedDetail(widget.statusId);
-        if (!mounted || request != _statusRequest) return;
-        if (cached != null && !_looksTruncated(cached)) {
-          setState(() {
-            _status = cached;
-            _loading = false;
-            _expandingFullText = false;
-          });
+    final needsFullText = _expandingFullText;
+    String? resolvedFullText;
+    Future<String?>? fullTextFuture;
+
+    bool isCurrent() => mounted && request == _statusRequest;
+
+    void applyFullText(String full) {
+      if (!isCurrent()) return;
+      resolvedFullText = full;
+      final current = _status ?? widget.status;
+      setState(() {
+        if (current != null) {
+          _status = current.copyWith(textHtml: full);
         }
-      } on Object catch (_) {
-        // 缓存不可用时继续走远端回源。
-      }
+        _loading = false;
+        _expandingFullText = false;
+      });
     }
+
+    if (needsFullText) {
+      // 若缓存里已有这条微博的完整详情，先用缓存立刻铺出全文，减少首屏跳动。
+      unawaited(() async {
+        try {
+          final cached = await repo.cachedDetail(widget.statusId);
+          if (!isCurrent()) return;
+          if (cached != null && !_looksTruncated(cached)) {
+            resolvedFullText = cached.textHtml;
+            setState(() {
+              _status = cached;
+              _loading = false;
+              _expandingFullText = false;
+            });
+          }
+        } on Object {
+          // 缓存不可用时继续走远端回源。
+        }
+      }());
+
+      // 并行回源全文，先于详情返回时立即替换正文并释放 ArrivalHold，
+      // 避免详情页转场结束后才把图片往下挤。
+      fullTextFuture = repo
+          .statusFullText(widget.statusId, force: true)
+          .then<String?>((full) => full)
+          .catchError((Object _) => null);
+      unawaited(
+        fullTextFuture.then((full) {
+          if (full == null || full.isEmpty) return;
+          if (!isCurrent()) return;
+          if (resolvedFullText == full && !_expandingFullText) return;
+          applyFullText(full);
+        }),
+      );
+    }
+
     try {
       var status = await repo.detail(widget.statusId, force: true);
       if (!mounted || request != _statusRequest) return;
       if (status != null && _looksTruncated(status)) {
-        try {
-          final full = await repo.statusFullText(status.id, force: true);
-          if (!mounted || request != _statusRequest) return;
-          if (full != null && full.isNotEmpty) {
-            status = status.copyWith(textHtml: full);
+        var full = resolvedFullText;
+        if (full == null || full.isEmpty) {
+          try {
+            full = fullTextFuture != null
+                ? await fullTextFuture
+                : await repo.statusFullText(status.id, force: true);
+          } on Object {
+            // 长文回源失败时保留详情接口正文，下面统一结束展开态。
+            full = null;
           }
-        } on Object catch (_) {
-          // 长文回源失败时保留详情接口正文，下面统一结束展开态。
+          if (!mounted || request != _statusRequest) return;
+        }
+        if (full != null && full.isNotEmpty) {
+          resolvedFullText = full;
+          status = status.copyWith(textHtml: full);
         }
       }
       if (!mounted || request != _statusRequest) return;
@@ -593,34 +649,38 @@ class _DetailPageState extends State<DetailPage> {
   @override
   Widget build(BuildContext context) {
     final status = _status;
-    return HoboPage(
-      title: '微博',
-      leading: const HoboBackButton(),
-      actions: [
-        if (status != null)
-          IconButton(
-            onPressed: () => showStatusActions(
-              context,
-              status,
-              detail: true,
-              onFavoriteChanged: (fav) {
-                if (!mounted) return;
-                setState(() {
-                  final latest = _status;
-                  if (latest != null && latest.id == status.id) {
-                    _status = latest.copyWith(favorited: fav);
-                  }
-                });
-              },
-              onDeleted: () {
-                if (mounted) Navigator.of(context).maybePop();
-              },
+    return ArrivalHold(
+      ready: !_expandingFullText,
+      limit: const Duration(milliseconds: 400),
+      child: HoboPage(
+        title: '微博',
+        leading: const HoboBackButton(),
+        actions: [
+          if (status != null)
+            IconButton(
+              onPressed: () => showStatusActions(
+                context,
+                status,
+                detail: true,
+                onFavoriteChanged: (fav) {
+                  if (!mounted) return;
+                  setState(() {
+                    final latest = _status;
+                    if (latest != null && latest.id == status.id) {
+                      _status = latest.copyWith(favorited: fav);
+                    }
+                  });
+                },
+                onDeleted: () {
+                  if (mounted) Navigator.of(context).maybePop();
+                },
+              ),
+              tooltip: '更多',
+              icon: const GlyphIcon(HoboGlyphs.more, size: 22),
             ),
-            tooltip: '更多',
-            icon: const GlyphIcon(HoboGlyphs.more, size: 22),
-          ),
-      ],
-      body: _buildBody(status),
+        ],
+        body: _buildBody(status),
+      ),
     );
   }
 

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hobo/data/models.dart';
@@ -219,5 +221,46 @@ void main() {
     expect(find.text('展开全文'), findsNothing);
     expect(find.text('正在展开全文…'), findsNothing);
     expect(_quoteText(tester).html, _longFullHtml);
+  });
+
+  testWidgets('详情页截断引用块在全文就位前不铺配图且无 AnimatedSize，就位后同帧出现', (
+    tester,
+  ) async {
+    final completer = Completer<String?>();
+    const quotedWithPic = Status(
+      id: '9002',
+      mid: '9002',
+      textHtml: _longPreviewHtml,
+      createdAt: '',
+      source: '',
+      user: User(id: 'u1', name: '原博主'),
+      media: [StatusMedia.pic(Pic(thumb: '', large: '', width: 800, height: 600))],
+    );
+    await tester.pumpWidget(
+      _host(
+        Center(
+          child: SizedBox(
+            width: 360,
+            child: RetweetBlock(
+              status: quotedWithPic,
+              detail: true,
+              loadFullText: (_) => completer.future,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byType(AnimatedSize), findsNothing);
+    expect(find.text('正在展开全文…'), findsOneWidget);
+    expect(find.byType(StatusMediaView), findsNothing);
+
+    completer.complete(_longFullHtml);
+    await tester.pumpAndSettle();
+
+    expect(find.text('正在展开全文…'), findsNothing);
+    expect(_quoteText(tester).html, _longFullHtml);
+    expect(find.byType(StatusMediaView), findsOneWidget);
   });
 }
