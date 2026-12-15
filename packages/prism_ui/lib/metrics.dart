@@ -20,7 +20,8 @@ EdgeInsets listHeaderPaddingOf(BuildContext context) =>
 
 const listRowMinHeight = 56.0;
 const listRowVerticalPadding = 10.0;
-const pageToolbarHeight = 72.0;
+/// 页面顶栏统一高度：与首页 FeedHeader 一致（56）。
+const pageToolbarHeight = 56.0;
 const sheetToolbarHeight = 48.0;
 const sheetAppBarHeight = 68.0;
 

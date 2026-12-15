@@ -1478,6 +1478,7 @@ class Repo extends ChangeNotifier {
         : parsed.copyWith(favorited: favorited);
   }
 
+
   Future<List<EditVersion>> editHistory(String mid, {int page = 1}) async {
     final result = await editHistoryPage(mid, page: page);
     return result.versions;
@@ -1678,6 +1679,20 @@ class Repo extends ChangeNotifier {
     return fetchVote(voteId, force: true);
   }
 
+  /// 评论接口业务失败（`ok != 1`，常见于请求过频、访客失效、评论受限）时
+  /// 必须抛错；不能当成空列表返回，否则上层会误判成「没有更多评论了」。
+  static void _ensureCommentOk(Map<String, dynamic> root) {
+    if (root.intOf('ok', 1) == 1) return;
+    throw ApiException(
+      firstNonEmpty([
+        root.str('msg'),
+        root.str('message'),
+        '加载评论失败',
+      ]),
+      root.str('errno'),
+    );
+  }
+
   Future<CommentPage> comments(
     String id, {
     required String mid,
@@ -1696,6 +1711,7 @@ class Repo extends ChangeNotifier {
         cookie(),
         force: force,
       );
+      _ensureCommentOk(root);
       final data = root.obj('data');
       if (data == null) return const CommentPage([], '', 0);
       final items = <Comment>[];
@@ -1723,6 +1739,7 @@ class Repo extends ChangeNotifier {
       cookie(),
       force: force,
     );
+    _ensureCommentOk(root);
     final data = root.obj('data');
     if (data == null) return const CommentPage([], '', 0);
     final items = <Comment>[];
@@ -1753,6 +1770,7 @@ class Repo extends ChangeNotifier {
       cookie(),
       force: force,
     );
+    _ensureCommentOk(root);
     final items = <Comment>[];
     for (final item in root.arr('data') ?? const []) {
       final comment = Comment.from(jObj(item), depth: 1);
@@ -1770,6 +1788,63 @@ class Repo extends ChangeNotifier {
   /// `max_id` 回来是 `0` 就是没有下一页了：热门榜拿它当结束标记，不是游标。
   /// 当成空串交给上层，按钮才会显示「没有更多」，而不是再请求一次首页。
   static String _nextCursor(String raw) => raw == '0' ? '' : raw;
+
+  /// 一条微博的转发列表（`m.weibo.cn/api/statuses/repostTimeline`），按页码翻页。
+  Future<FeedPage> repostTimeline(
+    String id, {
+    int page = 1,
+    int loadedBefore = 0,
+    bool force = false,
+  }) async {
+    if (id.isEmpty) return const FeedPage([], null, hasMore: false);
+    final root = await _get(
+      Api.url('https://m.weibo.cn/api/statuses/repostTimeline', {
+        'id': id,
+        'page': '${math.max(1, page)}',
+      }),
+      cookie(),
+      force: force,
+    );
+    if (root.intOf('ok', 1) != 1) {
+      final message = firstNonEmpty([
+        root.str('msg'),
+        root.str('message'),
+        '转发列表加载失败',
+      ]);
+      if (message.contains('还没有') || message.contains('暂无')) {
+        return const FeedPage([], null, hasMore: false);
+      }
+      throw ApiException(message);
+    }
+    return parseRepostPage(root, page: page, loadedBefore: loadedBefore);
+  }
+
+  /// 一条微博的点赞用户列表（`m.weibo.cn/api/attitudes/show`），按页码翻页。
+  Future<List<User>> statusLikes(
+    String id, {
+    int page = 1,
+    bool force = false,
+  }) async {
+    if (id.isEmpty) return const [];
+    final root = await _get(
+      Api.url('https://m.weibo.cn/api/attitudes/show', {
+        'id': id,
+        'page': '${math.max(1, page)}',
+      }),
+      cookie(),
+      force: force,
+    );
+    if (root.intOf('ok', 1) != 1) {
+      final message = firstNonEmpty([
+        root.str('msg'),
+        root.str('message'),
+        '点赞列表加载失败',
+      ]);
+      if (message.contains('还没有') || message.contains('暂无')) return const [];
+      throw ApiException(message);
+    }
+    return parseStatusLikes(root);
+  }
 
   /// 正文里的 @ 只有昵称，按可靠程度依次解析出 uid：
   /// 1. weibo.com 桌面精准昵称接口（无搜索误匹配）；

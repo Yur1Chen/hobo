@@ -20,8 +20,8 @@ class FeedHeader extends StatelessWidget {
     required this.onMenu,
   });
 
-  /// 顶栏内容高度（不含状态栏安全区）。
-  static const double height = 56;
+  /// 顶栏内容高度（不含状态栏安全区），与全站页面顶栏共用同一高度。
+  static const double height = pageToolbarHeight;
 
   final double topPadding;
   final List<FeedTabSelection> tabs;

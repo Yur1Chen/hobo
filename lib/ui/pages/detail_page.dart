@@ -10,6 +10,8 @@ import '../../data/repo.dart';
 import '../../data/settings.dart';
 import '../../data/store.dart';
 import '../routes.dart';
+import '../theme.dart';
+import '../widgets/capsule.dart';
 import '../widgets/comment_tile.dart';
 import '../widgets/common.dart';
 import '../widgets/copy_dialog.dart';
@@ -17,8 +19,11 @@ import '../widgets/glyphs.dart';
 import '../widgets/image_actions.dart';
 import '../widgets/refresh.dart';
 import '../widgets/status_card.dart';
+import '../widgets/user_list.dart';
 
-/// 微博详情：正文 + 通栏紧凑评论流（热门 / 按时间两套排序）。
+enum _DetailTab { repost, comment, like }
+
+/// 微博详情：正文 + 转发 / 评论 / 赞三栏列表（评论支持热门 / 按时间排序）。
 class DetailPage extends StatefulWidget {
   const DetailPage({
     super.key,
@@ -59,6 +64,26 @@ class _DetailPageState extends State<DetailPage> {
   /// 不能拿「按热度」的结果盖到「按时间」的列表上。
   int _commentsRequest = 0;
 
+  _DetailTab _tab = _DetailTab.comment;
+
+  final List<Status> _reposts = [];
+  bool _repostsStarted = false;
+  bool _loadingReposts = false;
+  bool _loadingMoreReposts = false;
+  bool _repostEnd = false;
+  String? _repostError;
+  int _repostPage = 1;
+  int _repostRequest = 0;
+
+  final List<User> _likeUsers = [];
+  bool _likesStarted = false;
+  bool _loadingLikes = false;
+  bool _loadingMoreLikes = false;
+  bool _likeEnd = false;
+  String? _likeError;
+  int _likePage = 1;
+  int _likeRequest = 0;
+
   bool _looksTruncated(Status? s) {
     if (s == null) return false;
     final html = s.textHtml;
@@ -78,7 +103,156 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Future<void> _loadAll() async {
-    await Future.wait([_loadStatus(), _loadComments()]);
+    final active = switch (_tab) {
+      _DetailTab.repost => _loadReposts(),
+      _DetailTab.comment => _loadComments(),
+      _DetailTab.like => _loadLikes(),
+    };
+    await Future.wait([_loadStatus(), active]);
+  }
+
+  void _switchTab(_DetailTab tab) {
+    if (tab == _tab) return;
+    setState(() => _tab = tab);
+    if (tab == _DetailTab.repost &&
+        !_repostsStarted &&
+        !_loadingReposts) {
+      unawaited(_loadReposts());
+    } else if (tab == _DetailTab.like &&
+        !_likesStarted &&
+        !_loadingLikes) {
+      unawaited(_loadLikes());
+    }
+  }
+
+  Future<void> _loadReposts({bool more = false}) async {
+    if (more && (_loadingMoreReposts || _repostEnd)) return;
+    final repo = context.read<Repo>();
+    final request = ++_repostRequest;
+    final targetPage = more ? _repostPage + 1 : 1;
+    final loadedBefore = more ? _reposts.length : 0;
+    setState(() {
+      _repostsStarted = true;
+      if (more) {
+        _loadingMoreReposts = true;
+      } else {
+        _loadingReposts = true;
+        _loadingMoreReposts = false;
+        _repostError = null;
+      }
+    });
+    try {
+      final page = await repo.repostTimeline(
+        widget.statusId,
+        page: targetPage,
+        loadedBefore: loadedBefore,
+      );
+      if (!mounted || request != _repostRequest) return;
+      setState(() {
+        if (more) {
+          final added = appendUnique(_reposts, page.items, (s) => s.id);
+          _repostEnd =
+              page.hasMore == false || page.items.isEmpty || added == 0;
+        } else {
+          _reposts
+            ..clear()
+            ..addAll(page.items);
+          _repostEnd = page.hasMore == false || page.items.isEmpty;
+        }
+        _repostPage = targetPage;
+        _loadingMoreReposts = false;
+        _loadingReposts = false;
+      });
+    } on Object catch (e) {
+      if (!mounted || request != _repostRequest) return;
+      setState(() {
+        if (more) {
+          _loadingMoreReposts = false;
+        } else {
+          _repostError = e.toString();
+          _loadingReposts = false;
+        }
+      });
+      if (more || _reposts.isNotEmpty) {
+        showHoboToast(
+          context,
+          more ? '加载更多转发失败：$e' : '刷新转发失败：$e',
+          level: BannerLevel.error,
+        );
+      }
+    }
+  }
+
+  Future<void> _loadLikes({bool more = false}) async {
+    if (more && (_loadingMoreLikes || _likeEnd)) return;
+    final repo = context.read<Repo>();
+    final request = ++_likeRequest;
+    final targetPage = more ? _likePage + 1 : 1;
+    setState(() {
+      _likesStarted = true;
+      if (more) {
+        _loadingMoreLikes = true;
+      } else {
+        _loadingLikes = true;
+        _loadingMoreLikes = false;
+        _likeError = null;
+      }
+    });
+    try {
+      final users = await repo.statusLikes(widget.statusId, page: targetPage);
+      if (!mounted || request != _likeRequest) return;
+      setState(() {
+        if (more) {
+          final added = appendUnique(_likeUsers, users, (u) => u.id);
+          _likeEnd = users.isEmpty || added == 0;
+        } else {
+          _likeUsers
+            ..clear()
+            ..addAll(users);
+          _likeEnd = users.isEmpty;
+        }
+        _likePage = targetPage;
+        _loadingMoreLikes = false;
+        _loadingLikes = false;
+      });
+    } on Object catch (e) {
+      if (!mounted || request != _likeRequest) return;
+      setState(() {
+        if (more) {
+          _loadingMoreLikes = false;
+        } else {
+          _likeError = e.toString();
+          _loadingLikes = false;
+        }
+      });
+      if (more || _likeUsers.isNotEmpty) {
+        showHoboToast(
+          context,
+          more ? '加载更多点赞失败：$e' : '刷新点赞失败：$e',
+          level: BannerLevel.error,
+        );
+      }
+    }
+  }
+
+  void _markRepostsStale() {
+    _repostsStarted = false;
+    _repostRequest++;
+    _loadingReposts = false;
+    _loadingMoreReposts = false;
+    _repostEnd = false;
+    _repostError = null;
+    _repostPage = 1;
+  }
+
+  void _markLikesStale() {
+    _likesStarted = false;
+    _likeRequest++;
+    _loadingLikes = false;
+    _loadingMoreLikes = false;
+    _likeEnd = false;
+    _likeError = null;
+    _likePage = 1;
   }
 
   Future<void> _loadStatus() async {
@@ -140,6 +314,9 @@ class _DetailPageState extends State<DetailPage> {
         maxId: more && sort == CommentSort.hot ? _maxId : null,
         maxIdType: _maxIdType,
         page: more && sort == CommentSort.time ? _page + 1 : 1,
+        // 续页不吃缓存：之前失败写入缓存的错误体或过期游标页不能让按钮直接
+        // 变成「没有更多评论了」。
+        force: more,
       );
       if (!mounted || request != _commentsRequest) return;
       var added = page.items.length;
@@ -166,11 +343,14 @@ class _DetailPageState extends State<DetailPage> {
         }
         if (sort == CommentSort.hot) {
           final nextMax = page.maxId;
+          // 游标是 (max_id, max_id_type) 一对，类型变了不算原地打转。
+          final sameCursor =
+              nextMax == _maxId && page.maxIdType == _maxIdType;
           _end =
               _end ||
               page.items.isEmpty ||
               nextMax.isEmpty ||
-              nextMax == _maxId ||
+              sameCursor ||
               _dryMore >= 2;
           _maxId = nextMax.isEmpty ? _maxId : nextMax;
           _maxIdType = page.maxIdType;
@@ -182,7 +362,15 @@ class _DetailPageState extends State<DetailPage> {
       unawaited(_fillReplyPreviews(page.items));
     } on Object catch (e) {
       if (!mounted || request != _commentsRequest) return;
-      if (!more) setState(() => _error = e.toString());
+      if (more) {
+        showHoboToast(
+          context,
+          '加载更多评论失败：$e',
+          level: BannerLevel.error,
+        );
+      } else {
+        setState(() => _error = e.toString());
+      }
     } finally {
       if (mounted && request == _commentsRequest) {
         setState(() {
@@ -257,6 +445,11 @@ class _DetailPageState extends State<DetailPage> {
     });
     try {
       await repo.like(status.id, liked: status.liked);
+      if (!mounted) return;
+      if (_likesStarted || _likeUsers.isNotEmpty) {
+        setState(_markLikesStale);
+        if (_tab == _DetailTab.like) unawaited(_loadLikes());
+      }
     } on Object catch (e) {
       if (!mounted) return;
       setState(() => _status = status);
@@ -300,6 +493,12 @@ class _DetailPageState extends State<DetailPage> {
       await repo.comment(status.id, status.mid, text);
       if (!mounted) return;
       showHoboToast(context, '评论已发送');
+      final latest = _status;
+      if (latest != null) {
+        setState(
+          () => _status = latest.copyWith(comments: latest.comments + 1),
+        );
+      }
       _loadComments();
     });
   }
@@ -342,6 +541,10 @@ class _DetailPageState extends State<DetailPage> {
       if (!mounted) return;
       showHoboToast(context, '已转发');
       _loadStatus();
+      if (_repostsStarted || _reposts.isNotEmpty) {
+        setState(_markRepostsStale);
+        if (_tab == _DetailTab.repost) unawaited(_loadReposts());
+      }
     });
   }
 
@@ -380,7 +583,7 @@ class _DetailPageState extends State<DetailPage> {
     final scheme = context.colorScheme;
     final sheetColor = context.surfaceLevel.next.colorOf(scheme);
     final topInset = pageTopInset(context);
-    final bottomInset = 24 + MediaQuery.paddingOf(context).bottom;
+    const bottomInset = 24.0;
     final (:commentStyle, :commentSpacing) = context.select<
       Settings,
       ({CommentStyle commentStyle, double commentSpacing})
@@ -390,6 +593,7 @@ class _DetailPageState extends State<DetailPage> {
       StatusCard(
         status: status,
         detail: true,
+        showActions: false,
         expandingText: _expandingFullText,
         onOpen: null,
         onOpenQuoted: (quoted) => openStatus(context, quoted),
@@ -400,60 +604,9 @@ class _DetailPageState extends State<DetailPage> {
         onVideo: (videos, index) => openVideos(context, videos, index: index),
         onLongPress: () => showHoboCopyDialog(context, statusCopyText(status)),
         onLink: (url) => handleLink(context, url),
-        onLike: _toggleLike,
-        onComment: _comment,
-        onRepost: _repost,
-        onFavorite: _toggleFavorite,
-        onMore: () => showStatusActions(context, status),
         onEditHistory: () => openStatusEditHistory(context, status),
         onQuotedEditHistory: (quoted) => openStatusEditHistory(context, quoted),
       ),
-      if (status.isEdited) ...[
-        const SizedBox(height: 10),
-        HoboCard(
-          onPressed: () => openStatusEditHistory(context, status),
-          child: Row(
-            children: [
-              GlyphIcon(
-                HoboGlyphs.edit,
-                size: 18,
-                color: scheme.primary,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text.rich(
-                  TextSpan(
-                    children: [
-                      TextSpan(
-                        text: status.editCount > 0
-                            ? '已编辑 ${status.editCount} 次'
-                            : '已编辑',
-                        style: AppTextStyle.footnote.of(context).copyWith(
-                          fontSize: 13.5,
-                          color: scheme.onSurface,
-                        ),
-                      ),
-                      TextSpan(
-                        text: ' · 查看编辑历史',
-                        style: AppTextStyle.footnote.of(context).copyWith(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                          color: scheme.primary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              GlyphIcon(
-                Glyphs.chevronForward,
-                size: 18,
-                color: scheme.onSurfaceVariant,
-              ),
-            ],
-          ),
-        ),
-      ],
       if (status.isVote && status.voteId != null) ...[
         const SizedBox(height: 10),
         HoboCard(
@@ -479,8 +632,8 @@ class _DetailPageState extends State<DetailPage> {
       const SizedBox(height: 12),
     ];
 
-    // 评论区顶栏：直接铺在连续通栏评论面的顶部，与下方评论融为同一张面。
-    final commentHeaderBar = DecoratedBox(
+    // 内容顶栏：沿用原评论区顶栏的面与描边，把标题换成站内胶囊三段切换。
+    final tabHeaderBar = DecoratedBox(
       decoration: BoxDecoration(
         color: sheetColor,
         border: Border(
@@ -491,42 +644,59 @@ class _DetailPageState extends State<DetailPage> {
         ),
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
         child: Row(
           children: [
-            Text(
-              '评论 ${status.comments}',
-              style: AppTextStyle.headline.of(context).copyWith(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: scheme.onSurface,
+            Expanded(
+              child: HoboCapsule<_DetailTab>(
+                key: const ValueKey('detail-engagement-tabs'),
+                value: _tab,
+                onChanged: _switchTab,
+                segments: [
+                  (_DetailTab.repost, '转发 ${formatCount(status.reposts)}'),
+                  (_DetailTab.comment, '评论 ${formatCount(status.comments)}'),
+                  (_DetailTab.like, '赞 ${formatCount(status.attitudes)}'),
+                ],
               ),
             ),
-            const Spacer(),
-            GestureDetector(
-              onTap: () => _switchSort(
-                _sort == CommentSort.hot ? CommentSort.time : CommentSort.hot,
-              ),
-              behavior: HitTestBehavior.opaque,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      _sort == CommentSort.hot ? '按热度' : '按时间',
-                      style: AppTextStyle.footnote.of(context).copyWith(
-                        fontSize: 12.5,
+            // 右侧排序区始终占位：转发 / 赞栏虽然不显示排序按钮，胶囊宽度仍与
+            // 评论栏一致，并整体往左略收一点，右边留空。
+            const SizedBox(width: 24),
+            Visibility(
+              visible: _tab == _DetailTab.comment,
+              maintainSize: true,
+              maintainAnimation: true,
+              maintainState: true,
+              child: GestureDetector(
+                onTap: () => _switchSort(
+                  _sort == CommentSort.hot
+                      ? CommentSort.time
+                      : CommentSort.hot,
+                ),
+                behavior: HitTestBehavior.opaque,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 4,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _sort == CommentSort.hot ? '按热度' : '按时间',
+                        style: AppTextStyle.footnote.of(context).copyWith(
+                          fontSize: 12.5,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      GlyphIcon(
+                        Glyphs.sort,
+                        size: 15,
                         color: scheme.onSurfaceVariant,
                       ),
-                    ),
-                    const SizedBox(width: 4),
-                    GlyphIcon(
-                      Glyphs.sort,
-                      size: 15,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -535,119 +705,438 @@ class _DetailPageState extends State<DetailPage> {
       ),
     );
 
-    return HoboRefresh(
-      onRefresh: _loadAll,
-      topInset: topInset,
-      child: CustomScrollView(
-        physics: const AlwaysScrollableScrollPhysics(
-          parent: ClampingScrollPhysics(),
-        ),
-        slivers: [
-          SliverPadding(
-            padding: EdgeInsets.fromLTRB(12, topInset, 12, 0),
-            sliver: SliverList(delegate: SliverChildListDelegate(headerWidgets)),
-          ),
-          SliverToBoxAdapter(child: commentHeaderBar),
-          if (_loadingComments && _comments.isEmpty)
-            SliverToBoxAdapter(
-              child: ColoredBox(
-                color: sheetColor,
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 28),
-                  child: Center(child: ActivityIndicator(size: 22)),
-                ),
+    return Column(
+      children: [
+        Expanded(
+          child: HoboRefresh(
+            onRefresh: _loadAll,
+            topInset: topInset,
+            child: CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(
+                parent: ClampingScrollPhysics(),
               ),
-            )
-          else if (_comments.isEmpty)
-            SliverToBoxAdapter(
-              child: ColoredBox(
-                color: sheetColor,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 32),
-                  child: Center(
-                    child: Text(
-                      '还没有评论',
-                      style: AppTextStyle.footnote.of(context).copyWith(
+              slivers: [
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(12, topInset, 12, 0),
+                  sliver: SliverList(
+                    delegate: SliverChildListDelegate(headerWidgets),
+                  ),
+                ),
+                SliverToBoxAdapter(child: tabHeaderBar),
+                ..._tabSlivers(
+                  context,
+                  status,
+                  sheetColor,
+                  commentStyle,
+                  commentSpacing,
+                ),
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: ColoredBox(
+                    color: sheetColor,
+                    child: SizedBox(height: bottomInset),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        _buildActionFooter(status, sheetColor),
+      ],
+    );
+  }
+
+  Widget _buildActionFooter(Status status, Color sheetColor) {
+    final scheme = context.colorScheme;
+    final bottom = MediaQuery.paddingOf(context).bottom;
+    final iconColor = scheme.onSurface.withValues(alpha: 0.82);
+    return ColoredBox(
+      color: sheetColor,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(12, 8, 6, 8 + bottom),
+        child: Row(
+          children: [
+            Expanded(
+              child: SizedBox(
+                height: 40,
+                child: PressSurface(
+                  fill: scheme.surfaceContainerHigh,
+                  shape: AppShape.full,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  onPressed: _comment,
+                  child: Row(
+                    children: [
+                      GlyphIcon(
+                        HoboGlyphs.edit,
+                        size: 18,
                         color: scheme.onSurfaceVariant,
                       ),
-                    ),
-                  ),
-                ),
-              ),
-            )
-          else
-            SliverList.builder(
-              itemCount: _comments.length,
-              itemBuilder: (context, i) {
-                final comment = _comments[i];
-                return ColoredBox(
-                  color: sheetColor,
-                  child: CommentTile(
-                    key: ValueKey(comment.id.isEmpty ? 'c$i' : comment.id),
-                    comment: comment,
-                    floor: i + 1,
-                    authorId: status.user?.id ?? '',
-                    style: commentStyle,
-                    spacing: commentSpacing,
-                    showDivider: i > 0,
-                    onReply: () => _reply(comment),
-                    onLike: () => _likeComment(comment),
-                    onUser: (user) => openUser(context, user),
-                    onLink: (url) => handleLink(context, url),
-                    onOpenImage: (pics, index) =>
-                        openImages(context, pics: pics, index: index),
-                    onLongPressImage: (pics, index) =>
-                        showImageActions(context, pics: pics, index: index),
-                    onLongPress: () => showCommentActions(
-                      context,
-                      comment,
-                      onReply: () => _reply(comment),
-                    ),
-                    onOpenReplies: () => openReplies(
-                      context,
-                      statusId: status.id,
-                      mid: status.mid,
-                      comment: comment,
-                      authorId: status.user?.id ?? '',
-                    ),
-                  ),
-                );
-              },
-            ),
-          if (_comments.isNotEmpty)
-            SliverToBoxAdapter(
-              child: ColoredBox(
-                color: sheetColor,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Center(
-                    child: _end
-                        ? Text(
-                            '没有更多评论了',
-                            style: AppTextStyle.caption1.of(context).copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          )
-                        : TextButton(
-                            onPressed: _loadingMore
-                                ? null
-                                : () => _loadComments(more: true),
-                            child: _loadingMore
-                                ? const ActivityIndicator(size: 16)
-                                : const Text('加载更多评论'),
-                          ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '写评论…',
+                        style: AppTextStyle.body.of(context).copyWith(
+                          fontSize: 14.5,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
             ),
-          SliverFillRemaining(
-            hasScrollBody: false,
-            child: ColoredBox(
-              color: sheetColor,
-              child: SizedBox(height: bottomInset),
+            const SizedBox(width: 4),
+            IconButton(
+              onPressed: _repost,
+              tooltip: '转发',
+              icon: GlyphIcon(
+                HoboGlyphs.repost,
+                size: 22,
+                color: iconColor,
+              ),
+            ),
+            IconButton(
+              onPressed: _toggleLike,
+              tooltip: status.liked ? '取消赞' : '赞',
+              icon: _footerGlyph(
+                HoboGlyphs.like,
+                filled: status.liked,
+                color: status.liked ? scheme.error : iconColor,
+              ),
+            ),
+            IconButton(
+              onPressed: _toggleFavorite,
+              tooltip: status.favorited ? '取消收藏' : '收藏',
+              icon: _footerGlyph(
+                HoboGlyphs.bookmark,
+                filled: status.favorited,
+                color: status.favorited ? scheme.primary : iconColor,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _footerGlyph(
+    Glyph glyph, {
+    required bool filled,
+    required Color color,
+  }) {
+    return IconTheme.merge(
+      data: IconThemeData(color: color, size: 22),
+      child: context.disableAnimations
+          ? GlyphIcon(glyph, fill: filled ? 1 : 0)
+          : AnimatedGlyph(glyph: glyph, filled: filled),
+    );
+  }
+
+  List<Widget> _tabSlivers(
+    BuildContext context,
+    Status status,
+    Color sheetColor,
+    CommentStyle commentStyle,
+    double commentSpacing,
+  ) {
+    return switch (_tab) {
+      _DetailTab.repost => _repostSlivers(context, sheetColor),
+      _DetailTab.comment => _commentSlivers(
+        context,
+        status,
+        sheetColor,
+        commentStyle,
+        commentSpacing,
+      ),
+      _DetailTab.like => _likeSlivers(context, sheetColor),
+    };
+  }
+
+  List<Widget> _commentSlivers(
+    BuildContext context,
+    Status status,
+    Color sheetColor,
+    CommentStyle commentStyle,
+    double commentSpacing,
+  ) {
+    final scheme = context.colorScheme;
+    return [
+      if (_loadingComments && _comments.isEmpty)
+        SliverToBoxAdapter(
+          child: ColoredBox(
+            color: sheetColor,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(vertical: 28),
+              child: Center(child: ActivityIndicator(size: 22)),
             ),
           ),
-        ],
+        )
+      else if (_comments.isEmpty)
+        SliverToBoxAdapter(
+          child: ColoredBox(
+            color: sheetColor,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 32),
+              child: Center(
+                child: Text(
+                  '还没有评论',
+                  style: AppTextStyle.footnote.of(context).copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        )
+      else
+        SliverList.builder(
+          itemCount: _comments.length,
+          itemBuilder: (context, i) {
+            final comment = _comments[i];
+            return ColoredBox(
+              color: sheetColor,
+              child: CommentTile(
+                key: ValueKey(comment.id.isEmpty ? 'c$i' : comment.id),
+                comment: comment,
+                floor: i + 1,
+                authorId: status.user?.id ?? '',
+                style: commentStyle,
+                spacing: commentSpacing,
+                showDivider: i > 0,
+                onReply: () => _reply(comment),
+                onLike: () => _likeComment(comment),
+                onUser: (user) => openUser(context, user),
+                onLink: (url) => handleLink(context, url),
+                onOpenImage: (pics, index) =>
+                    openImages(context, pics: pics, index: index),
+                onLongPressImage: (pics, index) =>
+                    showImageActions(context, pics: pics, index: index),
+                onLongPress: () => showCommentActions(
+                  context,
+                  comment,
+                  onReply: () => _reply(comment),
+                ),
+                onOpenReplies: () => openReplies(
+                  context,
+                  statusId: status.id,
+                  mid: status.mid,
+                  comment: comment,
+                  authorId: status.user?.id ?? '',
+                ),
+              ),
+            );
+          },
+        ),
+      if (_comments.isNotEmpty)
+        SliverToBoxAdapter(
+          child: ColoredBox(
+            color: sheetColor,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Center(
+                child: _end
+                    ? Text(
+                        '没有更多评论了',
+                        style: AppTextStyle.caption1.of(context).copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      )
+                    : TextButton(
+                        onPressed: _loadingMore
+                            ? null
+                            : () => _loadComments(more: true),
+                        child: _loadingMore
+                            ? const ActivityIndicator(size: 16)
+                            : const Text('加载更多评论'),
+                      ),
+              ),
+            ),
+          ),
+        ),
+    ];
+  }
+
+  List<Widget> _repostSlivers(BuildContext context, Color sheetColor) {
+    return [
+      if (_loadingReposts && _reposts.isEmpty)
+        _tabLoadingSliver(sheetColor)
+      else if (_reposts.isEmpty)
+        _tabEmptySliver(
+          context,
+          sheetColor,
+          text: _repostError == null ? '还没有转发' : _repostError!,
+          onRetry: _repostError == null ? null : () => _loadReposts(),
+        )
+      else
+        SliverList.builder(
+          itemCount: _reposts.length,
+          itemBuilder: (context, i) {
+            final repost = _reposts[i];
+            return ColoredBox(
+              color: sheetColor,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(12, i == 0 ? 12 : 0, 12, 10),
+                child: StatusCard(
+                  key: ValueKey(repost.id.isEmpty ? 'r$i' : repost.id),
+                  status: repost,
+                  showActions: false,
+                  onOpen: () =>
+                      openStatusById(context, repost.id, repost.mid),
+                  onOpenQuoted: (quoted) => openStatus(context, quoted),
+                  onUser: (user) => openUser(context, user),
+                  onImage: (pics, index) => openImages(
+                    context,
+                    pics: pics,
+                    index: index,
+                    status: repost,
+                  ),
+                  onLongPressImage: (pics, index) =>
+                      showImageActions(context, pics: pics, index: index),
+                  onVideo: (videos, index) =>
+                      openVideos(context, videos, index: index),
+                  onLink: (url) => handleLink(context, url),
+                  onLongPress: () =>
+                      showHoboCopyDialog(context, statusCopyText(repost)),
+                  onEditHistory: () => openStatusEditHistory(context, repost),
+                  onQuotedEditHistory: (quoted) =>
+                      openStatusEditHistory(context, quoted),
+                ),
+              ),
+            );
+          },
+        ),
+      if (_reposts.isNotEmpty)
+        _tabFooterSliver(
+          context,
+          sheetColor,
+          loading: _loadingMoreReposts,
+          atEnd: _repostEnd,
+          endLabel: '没有更多转发了',
+          moreLabel: '加载更多转发',
+          onMore: () => _loadReposts(more: true),
+        ),
+    ];
+  }
+
+  List<Widget> _likeSlivers(BuildContext context, Color sheetColor) {
+    return [
+      if (_loadingLikes && _likeUsers.isEmpty)
+        _tabLoadingSliver(sheetColor)
+      else if (_likeUsers.isEmpty)
+        _tabEmptySliver(
+          context,
+          sheetColor,
+          text: _likeError == null ? '还没有人赞' : _likeError!,
+          onRetry: _likeError == null ? null : () => _loadLikes(),
+        )
+      else
+        SliverList.builder(
+          itemCount: _likeUsers.length,
+          itemBuilder: (context, i) {
+            final user = _likeUsers[i];
+            return ColoredBox(
+              color: sheetColor,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(12, i == 0 ? 12 : 0, 12, 8),
+                child: UserTile(
+                  key: ValueKey(user.id.isEmpty ? 'l$i' : user.id),
+                  user: user,
+                  onTap: () => openUser(context, user),
+                ),
+              ),
+            );
+          },
+        ),
+      if (_likeUsers.isNotEmpty)
+        _tabFooterSliver(
+          context,
+          sheetColor,
+          loading: _loadingMoreLikes,
+          atEnd: _likeEnd,
+          endLabel: '没有更多点赞用户了',
+          moreLabel: '加载更多点赞用户',
+          onMore: () => _loadLikes(more: true),
+        ),
+    ];
+  }
+
+  Widget _tabLoadingSliver(Color sheetColor) {
+    return SliverToBoxAdapter(
+      child: ColoredBox(
+        color: sheetColor,
+        child: const Padding(
+          padding: EdgeInsets.symmetric(vertical: 28),
+          child: Center(child: ActivityIndicator(size: 22)),
+        ),
+      ),
+    );
+  }
+
+  Widget _tabEmptySliver(
+    BuildContext context,
+    Color sheetColor, {
+    required String text,
+    VoidCallback? onRetry,
+  }) {
+    final scheme = context.colorScheme;
+    return SliverToBoxAdapter(
+      child: ColoredBox(
+        color: sheetColor,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 28),
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  text,
+                  textAlign: TextAlign.center,
+                  style: AppTextStyle.footnote.of(context).copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                if (onRetry != null) ...[
+                  const SizedBox(height: 6),
+                  TextButton(onPressed: onRetry, child: const Text('重试')),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tabFooterSliver(
+    BuildContext context,
+    Color sheetColor, {
+    required bool loading,
+    required bool atEnd,
+    required String endLabel,
+    required String moreLabel,
+    required VoidCallback onMore,
+  }) {
+    final scheme = context.colorScheme;
+    return SliverToBoxAdapter(
+      child: ColoredBox(
+        color: sheetColor,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Center(
+            child: atEnd
+                ? Text(
+                    endLabel,
+                    style: AppTextStyle.caption1.of(context).copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  )
+                : TextButton(
+                    onPressed: loading ? null : onMore,
+                    child: loading
+                        ? const ActivityIndicator(size: 16)
+                        : Text(moreLabel),
+                  ),
+          ),
+        ),
       ),
     );
   }

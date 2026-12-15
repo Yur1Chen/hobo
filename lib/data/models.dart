@@ -2026,6 +2026,67 @@ class CommentPage {
   final int nextPage;
 }
 
+/// 解析微博转发列表（`m.weibo.cn/api/statuses/repostTimeline`）。
+///
+/// 条目复用 [Status.from]：转发本身也是一条微博。列表里不再重复挂原博正文，
+/// 只保留这条转发自己的文字与统计；总页数缺失时按接口每页至少 10 条判断。
+FeedPage parseRepostPage(
+  Map<String, dynamic> root, {
+  int page = 1,
+  int loadedBefore = 0,
+}) {
+  final data = root.obj('data');
+  final raw =
+      data?.arr('data') ?? data?.arr('reposts') ?? root.arr('reposts') ?? const [];
+  final items = <Status>[];
+  for (final entry in raw) {
+    final o = jObj(entry);
+    if (o == null) continue;
+    final normalized = <String, dynamic>{
+      ...o,
+      if (o.str('id').isEmpty && o.str('idstr').isNotEmpty)
+        'id': o.str('idstr'),
+    };
+    final text = firstNonEmpty([o.str('text'), o.str('raw_text')]);
+    normalized['text'] = text.isEmpty ? '转发微博' : text;
+    normalized.remove('retweeted_status');
+    final status = Status.from(normalized);
+    if (status != null) items.add(status);
+  }
+  final total = data?.count('total', root.count('total_number')) ?? 0;
+  final loaded = loadedBefore + items.length;
+  final bool hasMore;
+  if (total > 0) {
+    hasMore = loaded < total;
+  } else {
+    hasMore = items.length >= 10;
+  }
+  return FeedPage(items, null, hasMore: items.isNotEmpty && hasMore);
+}
+
+/// 解析微博点赞用户列表（`m.weibo.cn/api/attitudes/show`）。
+///
+/// 兼容 `data.data` / `data.list` / `attitudes` 几种包装，按用户 id 去重。
+List<User> parseStatusLikes(Map<String, dynamic> root) {
+  final data = root.obj('data');
+  final raw =
+      data?.arr('data') ??
+      data?.arr('list') ??
+      root.arr('data') ??
+      root.arr('attitudes') ??
+      const [];
+  final out = <User>[];
+  final seen = <String>{};
+  for (final entry in raw) {
+    final o = jObj(entry);
+    if (o == null) continue;
+    final user = User.from(o.obj('user') ?? o);
+    if (user == null || user.id.isEmpty) continue;
+    if (seen.add(user.id)) out.add(user);
+  }
+  return out;
+}
+
 class HotItem {
   const HotItem({
     required this.title,

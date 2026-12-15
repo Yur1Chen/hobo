@@ -264,7 +264,7 @@ class StatusCard extends StatelessWidget {
         Padding(
           padding: EdgeInsets.fromLTRB(
             hPad,
-            15,
+            detail ? 10 : 15,
             hPad,
             hasRetweet || showActions ? 0 : 14,
           ),

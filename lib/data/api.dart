@@ -14,6 +14,7 @@ import 'package:dio/io.dart';
 
 import 'cache_store.dart';
 import 'cookie_vault.dart';
+import 'json.dart';
 
 /// 超过 32 KB 的 JSON 交给后台 Isolate 解析，避免滚动翻页时掉帧。
 const _isolateDecodeThreshold = 32 * 1024;
@@ -135,7 +136,8 @@ class Api {
       cookie: cookie,
       headers: _weiboHeaders(cookie),
     );
-    store?.writeRaw(target, cookie, raw);
+    // 业务失败（如 ok:-100 / ok:0）不落缓存，避免后续请求一直读到错误包。
+    if (json.intOf('ok', 1) == 1) store?.writeRaw(target, cookie, raw);
     return json;
   }
 

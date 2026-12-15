@@ -93,6 +93,9 @@ class _RepliesPageState extends State<RepliesPage> {
         _loading = false;
         _loadingMore = false;
       });
+      if (more) {
+        showHoboToast(context, '加载更多回复失败：$e', level: BannerLevel.error);
+      }
     }
   }
 
