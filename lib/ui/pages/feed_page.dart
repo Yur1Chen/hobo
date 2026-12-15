@@ -53,10 +53,15 @@ class _FeedPageState extends State<FeedPage>
   int _seenHomeRequests = 0;
   bool _restoring = false;
   String _displayedTabKey = '';
+  String? _guestLoginPromptKey;
 
   /// 这个页面创建时所属账号：切号 / 登出后旧页面 dispose 保存不能写进新账号。
   String _ownerId = '';
   bool _ownerCaptured = false;
+
+  /// 最近一次滚动停下时算出的锚点：dispose 时子 Scrollable 已经 detach，
+  /// 拿不到 ScrollController.position，只能用这份缓存补存最后位置。
+  final Map<String, ({int index, double offset})> _lastAnchors = {};
 
   /// 顶栏栏目下拉与信息流共用的一条弹簧。
   late final HoboPagerController _pager = HoboPagerController(vsync: this);
@@ -213,6 +218,11 @@ class _FeedPageState extends State<FeedPage>
         tabKey != _activeTabKey ||
         !TickerMode.valuesOf(context).enabled) {
       return;
+    }
+    final scroll = _scrolls[tabKey];
+    if (scroll != null && scroll.hasClients) {
+      final anchor = firstVisibleAnchor(scroll);
+      if (anchor != null) _lastAnchors[tabKey] = anchor;
     }
     _scheduleSave();
   }
@@ -441,7 +451,12 @@ class _FeedPageState extends State<FeedPage>
 
   String _owner() => _ownerId;
 
-  bool get _isOwnerCurrent => (_repo?.session?.uid ?? '') == _ownerId;
+  /// 切号时旧页面仍把最后进度写回旧 owner；登出（session 已清空）不回写，
+  /// 否则会覆盖 logout 时 clearFeedSnapshots 的清空结果。
+  bool get _canSaveOwner {
+    if ((_repo?.session?.uid ?? '') == _ownerId) return true;
+    return _repo?.session != null;
+  }
 
   void _scheduleSave() {
     _saveTimer?.cancel();
@@ -456,20 +471,19 @@ class _FeedPageState extends State<FeedPage>
 
   /// 记下某个栏目此刻的锚点，并把当前列表 / 游标一起存成续看快照。
   void _saveTab(String key, {bool urgent = false}) {
-    if (!_isOwnerCurrent) return;
+    if (!_canSaveOwner) return;
     final settings = _settings;
     final store = _store;
-    final scroll = _scrolls[key];
-    if (settings == null ||
-        store == null ||
-        scroll == null ||
-        !scroll.hasClients) {
-      return;
-    }
+    if (settings == null || store == null) return;
     final controller = _controllers[key];
     if (controller == null || controller.items.isEmpty) return;
-    final anchor = firstVisibleAnchor(scroll);
-    if (anchor == null) return;
+    final scroll = _scrolls[key];
+    ({int index, double offset})? anchor;
+    if (scroll != null && scroll.hasClients) {
+      anchor = firstVisibleAnchor(scroll);
+      if (anchor != null) _lastAnchors[key] = anchor;
+    }
+    anchor ??= _lastAnchors[key] ?? (index: 0, offset: 0);
     final index = anchor.index;
     if (index < 0 || index >= controller.items.length) return;
     final items = controller.items;
@@ -518,10 +532,16 @@ class _FeedPageState extends State<FeedPage>
     _saveTimer?.cancel();
     _saveAnchor();
     final settings = context.read<Settings>();
+    final guest = !context.read<Repo>().hasSession();
     settings.applyFeedTab(selection);
     settings.applyFeedTabKey(selection.key);
     context.read<ChromeController>().showChrome();
-    setState(() => _mounted.add(selection.key));
+    setState(() {
+      // 访客点「关注」等需登录栏目：切到登录提示空态作为反馈，而不是静默弹回推荐。
+      _guestLoginPromptKey =
+          guest && _requiresLogin(selection.item) ? selection.key : null;
+      _mounted.add(selection.key);
+    });
   }
 
   @override
@@ -545,8 +565,11 @@ class _FeedPageState extends State<FeedPage>
       selected = tabs.first;
     }
     final guest = !hasSession;
-    // 纯本地模式没有关注关系，落在「关注」只会看到空态，直接给推荐流。
-    if (guest && _requiresLogin(selected.item)) {
+    // 纯本地模式默认落推荐流；但用户主动点到需登录栏目时保留选中，
+    // 由下方登录提示页给出明确反馈。
+    if (guest &&
+        _requiresLogin(selected.item) &&
+        _guestLoginPromptKey != selected.key) {
       selected = tabs.firstWhere(
         (tab) => tab.item == FeedTabItem.recommend,
         orElse: () => tabs.first,
@@ -560,9 +583,10 @@ class _FeedPageState extends State<FeedPage>
         .indexWhere((tab) => tab.key == selected.key)
         .clamp(0, tabs.length - 1);
 
-    // 只给已挂载的栏目建控制器 / 取数据，滑到跟前才挂。
+    // 只给已挂载的栏目建控制器 / 取数据，滑到跟前才挂；访客的登录占位页不拉数据。
     for (final tab in tabs) {
       if (!_mounted.contains(tab.key)) continue;
+      if (guest && _requiresLogin(tab.item)) continue;
       final controller = _controllerFor(tab);
       _ensureLoaded(controller, tab.key);
       _maybeRestore(controller, tab.key);

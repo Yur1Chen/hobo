@@ -68,6 +68,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   bool _searchActive = false;
   bool _updatingInput = false;
   int _suggestSeq = 0;
+  int _topicsSeq = 0;
   _SearchMode _mode = _SearchMode.feed;
   List<String> _suggestions = const [];
   List<User> _followedCandidates = const [];
@@ -139,6 +140,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     if (!active) return false;
     _debounce?.cancel();
     _suggestSeq++;
+    _topicsSeq++;
     _updatingInput = true;
     _input.clear();
     _updatingInput = false;
@@ -147,6 +149,8 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       _searchActive = false;
       _draft = '';
       _query = '';
+      _topics = const [];
+      _loadingTopics = false;
       _suggestions = const [];
       _followedCandidates = const [];
     });
@@ -183,20 +187,13 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       if (!_searchActive && _hot.isEmpty && !_loadingHot) _loadHot();
       return;
     }
-    if (_searchActive) {
-      // 结果页上改关键词时保持结果页布局与当前结果，直到点「搜索」才刷新。
-      setState(() {
-        _draft = text;
-        _suggestions = const [];
-        _followedCandidates = const [];
-      });
-      return;
-    }
     final repo = context.read<Repo>();
     final localFollowed = repo.matchFollowedUsersLocally(text);
     setState(() {
       _draft = text;
-      // 落地页输入时展示候选项视图，随时能看到已关注博主推荐与关键词联想。
+      // 结果页改词 / 落地页输入都回到候选项视图，展示已关注博主与联想。
+      _searchActive = false;
+      _query = '';
       _suggestions = const [];
       _followedCandidates = localFollowed;
     });
@@ -250,6 +247,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     // 清空输入/返回都只是同一页内的状态切换。
     _debounce?.cancel();
     _suggestSeq++;
+    _topicsSeq++;
     _updatingInput = true;
     _input
       ..text = query
@@ -266,6 +264,8 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       _suggestions = const [];
       _followedCandidates = const [];
       _mode = _SearchMode.feed;
+      _topics = const [];
+      _loadingTopics = false;
       _mounted
         ..clear()
         ..add(_SearchMode.feed);
@@ -311,17 +311,20 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   Future<void> _loadTopics() async {
     final query = _query;
     if (query.isEmpty) return;
-    setState(() => _loadingTopics = true);
+    final seq = ++_topicsSeq;
+    setState(() {
+      _loadingTopics = true;
+      _topics = const [];
+    });
     try {
       final topics = await context.read<Repo>().searchTopics(query);
-      if (mounted) {
-        setState(() {
-          _topics = topics;
-          _loadingTopics = false;
-        });
-      }
+      if (!mounted || seq != _topicsSeq || query != _query) return;
+      setState(() {
+        _topics = topics;
+        _loadingTopics = false;
+      });
     } on Object catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _topicsSeq || query != _query) return;
       setState(() => _loadingTopics = false);
       showHoboToast(context, e.toString(), level: BannerLevel.error);
     }

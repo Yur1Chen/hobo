@@ -180,6 +180,9 @@ class _FavoritesPageState extends State<FavoritesPage> {
                 if (index >= _items.length) return _footer(context);
                 final status = _items[index];
                 return StatusCard(
+                  key: ValueKey(
+                    status.id.isEmpty ? 'fav-$index' : status.id,
+                  ),
                   status: status,
                   onOpen: () => openStatus(context, status),
                   onOpenQuoted: (quoted) => openStatus(context, quoted),

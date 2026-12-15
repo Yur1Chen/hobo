@@ -234,7 +234,11 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     final dockAvatar = profileTabAvatar && hasSession ? ownAvatar : '';
     final pages = <Widget>[
       FeedPage(key: ValueKey('feed-$uid')),
-      SearchPage(showBack: false, controller: _searchController),
+      SearchPage(
+        key: ValueKey('search-$uid'),
+        showBack: false,
+        controller: _searchController,
+      ),
       const MessagesPage(),
       hasSession
           ? ProfilePage(key: ValueKey('me-$uid'), showBack: false)

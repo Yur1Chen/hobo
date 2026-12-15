@@ -1310,25 +1310,9 @@ class _ImageViewerPageState extends State<ImageViewerPage>
 
     Widget heroWidget = Hero(
       tag: picHeroTag(pic),
-      createRectTween: (begin, end) {
-        final isLong = knownAspect != null && LongImageFit.isLong(knownAspect);
-        if (!isLong || _viewport.isEmpty) {
-          return RectTween(begin: begin, end: end);
-        }
-        // 长图已按宽度铺满且顶对齐，变换后的全局高度远超视口；将超出屏幕的部分
-        // 裁剪到当前可视视口，确保展开/收起 Hero 一步顺滑铺满屏幕而不飞出底边。
-        Rect? clampVisible(Rect? rect) {
-          if (rect == null || rect.height <= _viewport.height * 1.05) {
-            return rect;
-          }
-          final clipped = rect.intersect(Offset.zero & _viewport);
-          return clipped.isEmpty ? rect : clipped;
-        }
-        return RectTween(
-          begin: clampVisible(begin),
-          end: clampVisible(end),
-        );
-      },
+      // 长图目的地是按宽度铺满并顶对齐的高矩形；保持 tween 矩形原比例，飞行层里的
+      // BoxFit.cover 才能从缩略图居中裁切平滑过渡到完整长图顶部，不能被裁成屏幕比例。
+      createRectTween: (begin, end) => RectTween(begin: begin, end: end),
       flightShuttleBuilder: (
         flightContext,
         animation,

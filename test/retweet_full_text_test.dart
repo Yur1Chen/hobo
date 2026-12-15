@@ -87,6 +87,23 @@ void main() {
     expect(_quoteText(tester).maxLines, 6);
   });
 
+  testWidgets('截断预览即使不溢出也显示展开全文', (tester) async {
+    await tester.pumpWidget(
+      _host(
+        Center(
+          child: SizedBox(
+            width: 360,
+            child: RetweetBlock(
+              status: _quoted('短预览...<a href="/status/9001">全文</a>'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('展开全文'), findsOneWidget);
+  });
+
   testWidgets('短引用不显示展开全文', (tester) async {
     await tester.pumpWidget(
       _host(

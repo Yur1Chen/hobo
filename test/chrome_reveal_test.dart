@@ -99,4 +99,54 @@ void main() {
     expect(offstages.length, 2);
     expect(offstages.every((widget) => widget.offstage), isTrue);
   });
+
+  testWidgets('静音期间由另一个实例完成吸附，恢复 TickerMode 后直接对齐不重播', (
+    tester,
+  ) async {
+    final chrome = ChromeController();
+    addTearDown(chrome.dispose);
+
+    Widget host({required bool muted}) {
+      Widget reveal(Key key) => HoboChromeReveal(
+        key: key,
+        chrome: chrome,
+        hiddenOffset: const Offset(0, -1),
+        child: const SizedBox(width: 400, height: 56),
+      );
+      return Directionality(
+        textDirection: TextDirection.ltr,
+        child: MediaQuery(
+          data: const MediaQueryData(size: Size(400, 800)),
+          child: Stack(
+            children: [
+              TickerMode(
+                enabled: !muted,
+                child: reveal(const ValueKey('muted-hdr')),
+              ),
+              reveal(const ValueKey('always-on-dock')),
+            ],
+          ),
+        ),
+      );
+    }
+
+    await tester.pumpWidget(host(muted: true));
+    chrome.dragReveal(44); // 0.5
+    await tester.pump();
+    chrome.releaseReveal(); // 下滑方向 → 吸附到隐藏
+    await tester.pumpAndSettle();
+
+    // 未静音实例把控制器进度推到 0；静音实例的视觉进度仍停在旧值。
+    final before = tester
+        .widgetList<Offstage>(find.byType(Offstage))
+        .map((w) => w.offstage)
+        .toList();
+    expect(before.where((e) => e).length, 1);
+
+    await tester.pumpWidget(host(muted: false));
+    await tester.pump();
+
+    final after = tester.widgetList<Offstage>(find.byType(Offstage));
+    expect(after.every((w) => w.offstage), isTrue);
+  });
 }

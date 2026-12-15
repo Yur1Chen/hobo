@@ -80,7 +80,7 @@ class _WeiboTextState extends State<WeiboText> {
   Color? _builtLinkColor;
   bool? _builtTappable;
   bool? _builtPillViewImage;
-  int? _builtPrefixLen;
+  List<InlineSpan>? _builtPrefixSpans;
   TextSpan? _span;
   bool? _reportedOverflow;
   double? _reportedWidth;
@@ -221,7 +221,7 @@ class _WeiboTextState extends State<WeiboText> {
         _builtLinkColor != linkColor ||
         _builtTappable != tappable ||
         _builtPillViewImage != widget.pillViewImageLinks ||
-        _builtPrefixLen != widget.prefixSpans.length) {
+        !identical(_builtPrefixSpans, widget.prefixSpans)) {
       _disposeRecognizers();
       _span = _buildSpan(baseStyle, linkColor);
       _builtHtml = widget.html;
@@ -231,7 +231,7 @@ class _WeiboTextState extends State<WeiboText> {
       _builtLinkColor = linkColor;
       _builtTappable = tappable;
       _builtPillViewImage = widget.pillViewImageLinks;
-      _builtPrefixLen = widget.prefixSpans.length;
+      _builtPrefixSpans = widget.prefixSpans;
     }
     final rich = Text.rich(
       _span!,

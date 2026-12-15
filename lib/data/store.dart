@@ -59,13 +59,31 @@ class Store {
   /// 按文件名串行化的异步落盘队列：写入立即更新内存，实际磁盘 I/O 不阻塞 UI 线程。
   final Map<String, Future<void>> _writeQueues = {};
 
-  /// 每个文件的最新写入版本：被后续写入取代的异步编码 / 排队落盘直接丢弃。
+  /// 每个文件的最新写入版本：被后续写入取代的排队落盘直接丢弃。
   final Map<String, int> _writeVersions = {};
+
+  /// 每个文件的写入请求序号：用于判断异步编码完成时是否已被更新的写入取代。
+  /// 与 [_writeVersions] 分开：异步编码尚未成功前不能作废之前已排队的落盘。
+  final Map<String, int> _writeRequests = {};
 
   int _nextWriteVersion(String name) {
     final version = (_writeVersions[name] ?? 0) + 1;
     _writeVersions[name] = version;
     return version;
+  }
+
+  int _nextWriteRequest(String name) {
+    final request = (_writeRequests[name] ?? 0) + 1;
+    _writeRequests[name] = request;
+    return request;
+  }
+
+  Future<void> _deleteQuietly(File file) async {
+    try {
+      if (await file.exists()) await file.delete();
+    } on Object {
+      // 删除失败不影响后续落盘。
+    }
   }
 
   File _file(String name) => File(p.join(_dir.path, name));
@@ -101,24 +119,39 @@ class Store {
   }
 
   void _write(String name, Object value) {
-    _cache[name] = value;
-    final version = _nextWriteVersion(name);
     final String encoded;
     try {
       encoded = jsonEncode(value);
     } on Object {
       return;
     }
+    _cache[name] = value;
+    _nextWriteRequest(name);
+    final version = _nextWriteVersion(name);
     final file = _file(name);
     final tmp = File('${file.path}.tmp');
-    _enqueueDiskOp(name, () async {
-      if (_writeVersions[name] != version) return;
-      if (!await _dir.exists()) return;
-      await tmp.writeAsString(encoded, flush: false);
-      if (_writeVersions[name] != version) return;
-      if (await file.exists()) await file.delete();
-      await tmp.rename(file.path);
-    });
+    _enqueueDiskOp(name, () => _writeEncoded(name, version, encoded, file, tmp));
+  }
+
+  Future<void> _writeEncoded(
+    String name,
+    int version,
+    String encoded,
+    File file,
+    File tmp,
+  ) async {
+    if (_writeVersions[name] != version) {
+      await _deleteQuietly(tmp);
+      return;
+    }
+    if (!await _dir.exists()) return;
+    await tmp.writeAsString(encoded, flush: false);
+    if (_writeVersions[name] != version) {
+      await _deleteQuietly(tmp);
+      return;
+    }
+    if (await file.exists()) await file.delete();
+    await tmp.rename(file.path);
   }
 
   /// 大体积快照（如 60 条信息流续看缓存）把 JSON 序列化移到后台 Isolate，
@@ -126,34 +159,36 @@ class Store {
   /// 编码不占用磁盘队列：若编码期间有更新的写入（如退后台 urgent），旧结果直接丢弃。
   void _writeAsyncEncode(String name, Object value) {
     _cache[name] = value;
-    final version = _nextWriteVersion(name);
+    final request = _nextWriteRequest(name);
     final file = _file(name);
     final tmp = File('${file.path}.tmp');
-    unawaited(_encodeAndWrite(name, version, value, file, tmp));
+    unawaited(_encodeAndWrite(name, request, value, file, tmp));
   }
 
   Future<void> _encodeAndWrite(
     String name,
-    int version,
+    int request,
     Object value,
     File file,
     File tmp,
   ) async {
-    final String encoded;
+    String? encoded;
     try {
       encoded = await Isolate.run(() => jsonEncode(value));
     } on Object {
-      return;
+      // Isolate 不可用时退回当前线程编码，避免直接丢掉最新一次快照。
+      try {
+        encoded = jsonEncode(value);
+      } on Object {
+        return;
+      }
     }
-    if (_writeVersions[name] != version) return;
-    _enqueueDiskOp(name, () async {
-      if (_writeVersions[name] != version) return;
-      if (!await _dir.exists()) return;
-      await tmp.writeAsString(encoded, flush: false);
-      if (_writeVersions[name] != version) return;
-      if (await file.exists()) await file.delete();
-      await tmp.rename(file.path);
-    });
+    if (_writeRequests[name] != request) return;
+    final version = _nextWriteVersion(name);
+    _enqueueDiskOp(
+      name,
+      () => _writeEncoded(name, version, encoded!, file, tmp),
+    );
   }
 
   List<Map<String, dynamic>> _readArray(String name) {
@@ -803,11 +838,13 @@ class Store {
   /// 退出登录 / 清账号时把续看快照一起清掉。
   void clearFeedSnapshots() {
     _cache[_feedSnapshotsFile] = <String, dynamic>{};
-    final version = _nextWriteVersion(_feedSnapshotsFile);
+    _nextWriteRequest(_feedSnapshotsFile);
+    _nextWriteVersion(_feedSnapshotsFile);
     final file = _file(_feedSnapshotsFile);
+    final tmp = File('${file.path}.tmp');
     _enqueueDiskOp(_feedSnapshotsFile, () async {
-      if (_writeVersions[_feedSnapshotsFile] != version) return;
-      if (await file.exists()) await file.delete();
+      await _deleteQuietly(file);
+      await _deleteQuietly(tmp);
     });
   }
 

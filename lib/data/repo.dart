@@ -1470,6 +1470,20 @@ class Repo extends ChangeNotifier {
       cookie(),
       force: force,
     );
+    return _statusFromDetailRoot(id, root);
+  }
+
+  /// 只读详情缓存，缓存未命中时不发起网络请求（用于首帧直接铺全文）。
+  Future<Status?> cachedDetail(String id) async {
+    final root = await Api.cachedGet(
+      Api.url('https://m.weibo.cn/statuses/show', {'id': id}),
+      cookie(),
+    );
+    if (root == null) return null;
+    return _statusFromDetailRoot(id, root);
+  }
+
+  Status? _statusFromDetailRoot(String id, Map<String, dynamic> root) {
     final parsed = Status.from(root.obj('data'));
     if (parsed == null) return null;
     final favorited = isFavorited(id);
@@ -1487,6 +1501,14 @@ class Repo extends ChangeNotifier {
       cookie(),
       force: force,
     );
+    if (root.intOf('ok', 1) != 1) {
+      final message = firstNonEmpty([
+        root.str('msg'),
+        root.str('message'),
+        '全文加载失败',
+      ]);
+      throw ApiException(message, root.str('errno'));
+    }
     final data = root.obj('data');
     final text = firstNonEmpty([
       data?.str('longTextContent') ?? '',
@@ -1699,14 +1721,14 @@ class Repo extends ChangeNotifier {
   /// 必须抛错；不能当成空列表返回，否则上层会误判成「没有更多评论了」。
   static void _ensureCommentOk(Map<String, dynamic> root) {
     if (root.intOf('ok', 1) == 1) return;
-    throw ApiException(
-      firstNonEmpty([
-        root.str('msg'),
-        root.str('message'),
-        '加载评论失败',
-      ]),
-      root.str('errno'),
-    );
+    final message = firstNonEmpty([
+      root.str('msg'),
+      root.str('message'),
+      '加载评论失败',
+    ]);
+    // 没有评论 / 回复时接口常用 ok:0 +「还没有…」文案，不能当失败抛错。
+    if (message.contains('还没有') || message.contains('暂无')) return;
+    throw ApiException(message, root.str('errno'));
   }
 
   Future<CommentPage> comments(
@@ -2048,6 +2070,13 @@ class Repo extends ChangeNotifier {
       );
       Api.cache?.invalidate(
         Api.url('https://m.weibo.cn/statuses/show', {'id': id}),
+        cookie(),
+      );
+      Api.cache?.invalidate(
+        Api.url('https://m.weibo.cn/api/attitudes/show', {
+          'id': id,
+          'page': '1',
+        }),
         cookie(),
       );
       _likeGate.onAccepted();

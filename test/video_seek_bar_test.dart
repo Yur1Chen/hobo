@@ -109,6 +109,32 @@ void main() {
     expect(seeks, isEmpty);
   });
 
+  testWidgets('暂停态 seek 失败超时后解除防回弹锁并回到真实进度', (tester) async {
+    final seeks = <Duration>[];
+    await tester.pumpWidget(
+      _host(
+        onSeek: seeks.add,
+        onScrubChanged: (_) {},
+        position: const Duration(seconds: 6),
+      ),
+    );
+    final rect = tester.getRect(find.byType(VideoSeekBar));
+    await tester.tapAt(Offset(rect.left + rect.width * 0.7, rect.center.dy));
+    await tester.pump();
+
+    double fillWidth() => tester
+        .widgetList<Positioned>(find.byType(Positioned))
+        .where((p) => p.width != null && p.left == 0)
+        .last
+        .width!;
+    expect(fillWidth(), closeTo(210, 0.5));
+
+    // 控制器一直没回报新 position（seekTo 失败），超时后应回到 6 秒真实进度。
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    expect(fillWidth(), closeTo(15, 0.5));
+  });
+
   testWidgets('松手后保持 seek 目标，等控制器回报真实进度再跟随', (tester) async {
     final seeks = <Duration>[];
     Widget host(Duration position) => _host(

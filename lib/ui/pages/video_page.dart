@@ -318,10 +318,12 @@ class _VideoPageState extends State<VideoPage> {
 
     // 首次加载时如果所有候选签名都已过期（常见于冷启动恢复的旧快照），
     // 不要依次去撞 403：先回源刷新详情拿新签名地址再初始化播放器。
+    var triedRefresh = false;
     if (!switching &&
         allowRefresh &&
         _video.statusId.isNotEmpty &&
         attempts.every((attempt) => isMediaUrlExpired(attempt.url))) {
+      triedRefresh = true;
       final fresh = await _refreshVideoInfo();
       if (!mounted) return false;
       if (fresh != null && fresh.url.isNotEmpty) {
@@ -379,7 +381,10 @@ class _VideoPageState extends State<VideoPage> {
 
     // 列表缓存超过一小时（或收藏/历史里的旧条目）时，微博视频签名会过期返回 403；
     // 首次加载全部候选均失败时回源拉一次最新详情再重试一轮。
-    if (!switching && allowRefresh && _video.statusId.isNotEmpty) {
+    if (!switching &&
+        allowRefresh &&
+        !triedRefresh &&
+        _video.statusId.isNotEmpty) {
       final fresh = await _refreshVideoInfo();
       if (!mounted) return false;
       if (fresh != null && fresh.url.isNotEmpty) {

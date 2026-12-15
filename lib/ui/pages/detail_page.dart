@@ -52,6 +52,8 @@ class _DetailPageState extends State<DetailPage> {
   bool _loadingMore = false;
   bool _end = false;
   String? _error;
+  String? _commentsError;
+  int _statusRequest = 0;
   String _maxId = '';
   int _maxIdType = 0;
   int _page = 1;
@@ -75,6 +77,7 @@ class _DetailPageState extends State<DetailPage> {
   String? _repostError;
   int _repostPage = 1;
   int _repostRequest = 0;
+  int _dryReposts = 0;
 
   final List<User> _likeUsers = [];
   bool _likesStarted = false;
@@ -84,6 +87,7 @@ class _DetailPageState extends State<DetailPage> {
   String? _likeError;
   int _likePage = 1;
   int _likeRequest = 0;
+  int _dryLikes = 0;
 
   bool _looksTruncated(Status? s) =>
       s != null && isTruncatedWeiboHtml(s.textHtml);
@@ -124,7 +128,10 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Future<void> _loadReposts({bool more = false}) async {
-    if (more && (_loadingMoreReposts || _repostEnd)) return;
+    if (more &&
+        (_loadingMoreReposts || _loadingReposts || _repostEnd)) {
+      return;
+    }
     final repo = context.read<Repo>();
     final request = ++_repostRequest;
     final targetPage = more ? _repostPage + 1 : 1;
@@ -144,14 +151,19 @@ class _DetailPageState extends State<DetailPage> {
         widget.statusId,
         page: targetPage,
         loadedBefore: loadedBefore,
+        force: true,
       );
       if (!mounted || request != _repostRequest) return;
       setState(() {
         if (more) {
           final added = appendUnique(_reposts, page.items, (s) => s.id);
+          _dryReposts = added == 0 ? _dryReposts + 1 : 0;
           _repostEnd =
-              page.hasMore == false || page.items.isEmpty || added == 0;
+              page.hasMore == false ||
+              page.items.isEmpty ||
+              _dryReposts >= 2;
         } else {
+          _dryReposts = 0;
           _reposts
             ..clear()
             ..addAll(page.items);
@@ -182,7 +194,7 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Future<void> _loadLikes({bool more = false}) async {
-    if (more && (_loadingMoreLikes || _likeEnd)) return;
+    if (more && (_loadingMoreLikes || _loadingLikes || _likeEnd)) return;
     final repo = context.read<Repo>();
     final request = ++_likeRequest;
     final targetPage = more ? _likePage + 1 : 1;
@@ -197,13 +209,19 @@ class _DetailPageState extends State<DetailPage> {
       }
     });
     try {
-      final users = await repo.statusLikes(widget.statusId, page: targetPage);
+      final users = await repo.statusLikes(
+        widget.statusId,
+        page: targetPage,
+        force: true,
+      );
       if (!mounted || request != _likeRequest) return;
       setState(() {
         if (more) {
           final added = appendUnique(_likeUsers, users, (u) => u.id);
-          _likeEnd = users.isEmpty || added == 0;
+          _dryLikes = added == 0 ? _dryLikes + 1 : 0;
+          _likeEnd = users.isEmpty || _dryLikes >= 2;
         } else {
+          _dryLikes = 0;
           _likeUsers
             ..clear()
             ..addAll(users);
@@ -240,7 +258,7 @@ class _DetailPageState extends State<DetailPage> {
     _loadingMoreReposts = false;
     _repostEnd = false;
     _repostError = null;
-    _repostPage = 1;
+    _dryReposts = 0;
   }
 
   void _markLikesStale() {
@@ -250,16 +268,18 @@ class _DetailPageState extends State<DetailPage> {
     _loadingMoreLikes = false;
     _likeEnd = false;
     _likeError = null;
-    _likePage = 1;
+    _dryLikes = 0;
   }
 
   Future<void> _loadStatus() async {
     final repo = context.read<Repo>();
+    final request = ++_statusRequest;
     // 若缓存里已有这条微博的完整详情，先用缓存立刻铺出全文，减少首屏跳动。
     if (_expandingFullText) {
       try {
-        final cached = await repo.detail(widget.statusId, force: false);
-        if (mounted && cached != null && !_looksTruncated(cached)) {
+        final cached = await repo.cachedDetail(widget.statusId);
+        if (!mounted || request != _statusRequest) return;
+        if (cached != null && !_looksTruncated(cached)) {
           setState(() {
             _status = cached;
             _loading = false;
@@ -267,12 +287,24 @@ class _DetailPageState extends State<DetailPage> {
           });
         }
       } on Object catch (_) {
-        // 缓存未命中时继续走远端回源。
+        // 缓存不可用时继续走远端回源。
       }
     }
     try {
-      final status = await repo.detail(widget.statusId, force: true);
-      if (!mounted) return;
+      var status = await repo.detail(widget.statusId, force: true);
+      if (!mounted || request != _statusRequest) return;
+      if (status != null && _looksTruncated(status)) {
+        try {
+          final full = await repo.statusFullText(status.id, force: true);
+          if (!mounted || request != _statusRequest) return;
+          if (full != null && full.isNotEmpty) {
+            status = status.copyWith(textHtml: full);
+          }
+        } on Object catch (_) {
+          // 长文回源失败时保留详情接口正文，下面统一结束展开态。
+        }
+      }
+      if (!mounted || request != _statusRequest) return;
       if (status != null) context.read<Store>().addStatusHistory(status);
       setState(() {
         _status = status;
@@ -280,13 +312,12 @@ class _DetailPageState extends State<DetailPage> {
         _expandingFullText = false;
       });
     } on Object catch (e) {
-      if (mounted) {
-        setState(() {
-          _error = e.toString();
-          _loading = false;
-          _expandingFullText = false;
-        });
-      }
+      if (!mounted || request != _statusRequest) return;
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+        _expandingFullText = false;
+      });
     }
   }
 
@@ -302,6 +333,7 @@ class _DetailPageState extends State<DetailPage> {
       } else {
         _loadingComments = true;
         _loadingMore = false;
+        _commentsError = null;
       }
     });
     try {
@@ -312,9 +344,8 @@ class _DetailPageState extends State<DetailPage> {
         maxId: more && sort == CommentSort.hot ? _maxId : null,
         maxIdType: _maxIdType,
         page: more && sort == CommentSort.time ? _page + 1 : 1,
-        // 续页不吃缓存：之前失败写入缓存的错误体或过期游标页不能让按钮直接
-        // 变成「没有更多评论了」。
-        force: more,
+        // 详情页列表始终回源，避免旧缓存 / 失败包 / 过期游标把刷新或续页卡死。
+        force: true,
       );
       if (!mounted || request != _commentsRequest) return;
       var added = page.items.length;
@@ -367,7 +398,14 @@ class _DetailPageState extends State<DetailPage> {
           level: BannerLevel.error,
         );
       } else {
-        setState(() => _error = e.toString());
+        setState(() => _commentsError = e.toString());
+        if (_comments.isNotEmpty) {
+          showHoboToast(
+            context,
+            '刷新评论失败：$e',
+            level: BannerLevel.error,
+          );
+        }
       }
     } finally {
       if (mounted && request == _commentsRequest) {
@@ -397,7 +435,7 @@ class _DetailPageState extends State<DetailPage> {
     for (final target in targets) {
       if (!mounted) return;
       try {
-        final replies = await repo.commentReplies(target.id);
+        final replies = await repo.commentReplies(target.id, force: true);
         if (!mounted) return;
         final preview = replies.items.take(3).toList();
         if (preview.isEmpty) continue;
@@ -422,6 +460,7 @@ class _DetailPageState extends State<DetailPage> {
       _page = 1;
       _dryMore = 0;
       _end = false;
+      _commentsError = null;
     });
     _loadComments();
   }
@@ -868,6 +907,13 @@ class _DetailPageState extends State<DetailPage> {
             ),
           ),
         )
+      else if (_comments.isEmpty && _commentsError != null)
+        _tabEmptySliver(
+          context,
+          sheetColor,
+          text: _commentsError!,
+          onRetry: _loadComments,
+        )
       else if (_comments.isEmpty)
         SliverToBoxAdapter(
           child: ColoredBox(
@@ -1006,7 +1052,7 @@ class _DetailPageState extends State<DetailPage> {
         _tabFooterSliver(
           context,
           sheetColor,
-          loading: _loadingMoreReposts,
+          loading: _loadingReposts || _loadingMoreReposts,
           atEnd: _repostEnd,
           endLabel: '没有更多转发了',
           moreLabel: '加载更多转发',
@@ -1048,7 +1094,7 @@ class _DetailPageState extends State<DetailPage> {
         _tabFooterSliver(
           context,
           sheetColor,
-          loading: _loadingMoreLikes,
+          loading: _loadingLikes || _loadingMoreLikes,
           atEnd: _likeEnd,
           endLabel: '没有更多点赞用户了',
           moreLabel: '加载更多点赞用户',

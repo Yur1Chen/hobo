@@ -121,14 +121,29 @@ class Api {
     return uri.replace(queryParameters: merged.isEmpty ? null : merged).toString();
   }
 
+  /// 只读缓存（不发起网络请求）；命中错误包时丢弃并视为未命中。
+  static Future<Map<String, dynamic>?> cachedGet(
+    String target,
+    String? cookie,
+  ) async {
+    final store = cache;
+    if (store == null) return null;
+    final cached = await store.readAsync(target, cookie);
+    if (cached == null) return null;
+    // 旧版本可能把业务错误包（ok:0 / -100）写进缓存，命中时不能直接复用。
+    if (cached.intOf('ok', 1) == 1) return cached;
+    store.invalidate(target, cookie);
+    return null;
+  }
+
   static Future<Map<String, dynamic>> get(
     String target,
     String? cookie, {
     bool force = false,
   }) async {
     final store = cache;
-    if (!force && store != null) {
-      final cached = await store.readAsync(target, cookie);
+    if (!force) {
+      final cached = await cachedGet(target, cookie);
       if (cached != null) return cached;
     }
     final (:raw, :json) = await _requestRaw(

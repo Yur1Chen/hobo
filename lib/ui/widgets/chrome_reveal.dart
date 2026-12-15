@@ -55,6 +55,7 @@ class _HoboChromeRevealState extends State<HoboChromeReveal>
   late int _seenSnapSerial;
   double _from = 1;
   double _to = 1;
+  bool? _tickerWasEnabled;
 
   @override
   void initState() {
@@ -63,6 +64,19 @@ class _HoboChromeRevealState extends State<HoboChromeReveal>
     widget.chrome.addListener(_handleChrome);
     _snap.addListener(_tick);
     _followChrome();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    if (enabled && _tickerWasEnabled == false) {
+      // 静音期间启动的 snap 动画不会 tick（首帧时间被推迟）；恢复时直接对齐
+      // 控制器已到达的进度，避免回到页面时从旧起点重播并与底栏脱节。
+      _snap.stop();
+      _followChrome();
+    }
+    _tickerWasEnabled = enabled;
   }
 
   @override

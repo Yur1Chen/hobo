@@ -73,6 +73,8 @@ class _ProfilePageState extends State<ProfilePage>
   double _lastPixels = 0;
   double _scrollAccum = 0;
   bool _dragging = false;
+  final Stopwatch _scrollClock = Stopwatch()..start();
+  int? _lastNotificationUs;
   bool _loadQueued = false;
   bool _fillQueued = false;
   bool _restoringScroll = false;
@@ -461,6 +463,13 @@ class _ProfilePageState extends State<ProfilePage>
 
   bool _onScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
+    final nowUs = _scrollClock.elapsedMicroseconds;
+    final previousUs = _lastNotificationUs;
+    _lastNotificationUs = nowUs;
+    final resumed = notification is ScrollUpdateNotification &&
+        notification.dragDetails == null &&
+        previousUs != null &&
+        nowUs - previousUs > 300000;
     final shortList = notification.metrics.maxScrollExtent <= 120;
     if (notification is ScrollStartNotification) {
       if (notification.dragDetails != null) _dragging = true;
@@ -475,7 +484,9 @@ class _ProfilePageState extends State<ProfilePage>
       final delta = pixels - _lastPixels;
       _lastPixels = pixels;
       final dragging = notification.dragDetails != null;
-      if (shortList) {
+      if (resumed) {
+        // 静音恢复后的惯性跳变不驱动 chrome 显隐。
+      } else if (shortList) {
         _handleScroll(0, true, false);
       } else if (delta.abs() > 0.5) {
         _handleScroll(delta, pixels <= 24, dragging);
@@ -485,7 +496,9 @@ class _ProfilePageState extends State<ProfilePage>
         _dragging = false;
         _handleScrollRelease();
       }
-      _handleScroll(0, shortList || notification.metrics.pixels <= 24, false);
+      if (!resumed) {
+        _handleScroll(0, shortList || notification.metrics.pixels <= 24, false);
+      }
     }
     if (notification.metrics.extentAfter < 600) {
       _scheduleLoadMore();

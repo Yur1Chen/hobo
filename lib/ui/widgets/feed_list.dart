@@ -314,6 +314,8 @@ class _StatusListState extends State<StatusList> {
   double _lastPixels = 0;
   bool _loadMoreQueued = false;
   bool _dragging = false;
+  final Stopwatch _scrollClock = Stopwatch()..start();
+  int? _lastNotificationUs;
 
   ScrollController get _scroll => widget.scrollController ?? (_ownedScroll ??= ScrollController());
 
@@ -359,6 +361,16 @@ class _StatusListState extends State<StatusList> {
 
   bool _onScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
+    final nowUs = _scrollClock.elapsedMicroseconds;
+    final previousUs = _lastNotificationUs;
+    _lastNotificationUs = nowUs;
+    // 隐藏 Tab / 退后台期间被静音的惯性滚动恢复后，第一帧会按隐藏时长跳到终点，
+    // 这不是用户正在滑动，不能拿来驱动顶栏/底栏显隐。
+    // 注意：滚动通知可能在帧外（鼠标/拖动/动画触发）派发，不能用 currentFrameTimeStamp。
+    final resumed = notification is ScrollUpdateNotification &&
+        notification.dragDetails == null &&
+        previousUs != null &&
+        nowUs - previousUs > 300000;
     // 内容不足一屏（可滚动余量过小）时不隐藏顶栏与底栏。
     final shortList = notification.metrics.maxScrollExtent <= 120;
     if (notification is ScrollStartNotification) {
@@ -374,7 +386,9 @@ class _StatusListState extends State<StatusList> {
       final delta = pixels - _lastPixels;
       _lastPixels = pixels;
       final dragging = notification.dragDetails != null;
-      if (shortList) {
+      if (resumed) {
+        // 仍更新 _lastPixels，只是不对 chrome 回报这一跳变。
+      } else if (shortList) {
         widget.onScroll?.call(0, true, false);
       } else if (delta.abs() > 0.5) {
         // 顶部 24dp 内视为仍在顶栏安全区，自动保持露出，兼顾防露空与起步跟手。

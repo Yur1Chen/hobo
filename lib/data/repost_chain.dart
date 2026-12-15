@@ -156,12 +156,13 @@ ParsedRepostChain splitRepostChain(List<WeiboSegment> segments) {
     current = <WeiboSegment>[];
   }
 
-  for (var i = 0; i < segments.length; i++) {
-    final seg = segments[i];
+  final work = List<WeiboSegment>.of(segments);
+  for (var i = 0; i < work.length; i++) {
+    final seg = work[i];
     if (seg is WeiboTextSegment && seg.text.contains('//')) {
-      final nextIsMention = i + 1 < segments.length &&
-          segments[i + 1] is WeiboLinkSegment &&
-          (segments[i + 1] as WeiboLinkSegment).text.startsWith('@');
+      final nextIsMention = i + 1 < work.length &&
+          work[i + 1] is WeiboLinkSegment &&
+          (work[i + 1] as WeiboLinkSegment).text.startsWith('@');
       if (nextIsMention) {
         final slashIndex = seg.text.lastIndexOf('//');
         final trailing = seg.text.substring(slashIndex + 2);
@@ -172,24 +173,24 @@ ParsedRepostChain splitRepostChain(List<WeiboSegment> segments) {
           }
           commit();
 
-          final mention = segments[++i] as WeiboLinkSegment;
+          final mention = work[++i] as WeiboLinkSegment;
           currentAuthor = mention.text;
           currentUrl = mention.url;
 
-          if (i + 1 < segments.length && segments[i + 1] is WeiboTextSegment) {
-            final nextText = (segments[i + 1] as WeiboTextSegment).text;
+          // 只去掉冒号，保留正文中可能存在的下一段 `//` 边界，
+          // 让下一轮循环继续把它拆成新的 hop（否则多层转发会全被吞进当前层）。
+          if (i + 1 < work.length && work[i + 1] is WeiboTextSegment) {
+            final nextText = (work[i + 1] as WeiboTextSegment).text;
             final stripped = nextText.replaceFirst(_leadingColon, '');
             if (stripped != nextText) {
-              if (stripped.isNotEmpty) {
-                current.add(WeiboTextSegment(stripped));
-              }
-              i++;
+              work[i + 1] = WeiboTextSegment(stripped);
             }
           }
           continue;
         }
       }
     }
+    if (seg is WeiboTextSegment && seg.text.isEmpty) continue;
     current.add(seg);
   }
   commit();

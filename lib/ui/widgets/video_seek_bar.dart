@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
@@ -53,13 +55,21 @@ class _VideoSeekBarState extends State<VideoSeekBar>
 
   /// 松手后等待异步 seekTo 落地的防回弹锁。
   double? _pendingSeekRatio;
-  DateTime? _pendingSeekUntil;
+  Timer? _pendingSeekTimer;
+  int _pendingSeekToken = 0;
 
   /// 帧间平滑插值状态：记录最近一次原生进度回调的锚点与本地时钟。
   late final Ticker _ticker;
   Duration _anchorPos = Duration.zero;
   DateTime _anchorAt = DateTime.now();
   double _displayMs = 0;
+
+  void _cancelPendingSeek() {
+    _pendingSeekTimer?.cancel();
+    _pendingSeekTimer = null;
+    _pendingSeekToken++;
+    _pendingSeekRatio = null;
+  }
 
   @override
   void initState() {
@@ -79,43 +89,65 @@ class _VideoSeekBarState extends State<VideoSeekBar>
 
     if (widget.position != oldWidget.position ||
         widget.duration != oldWidget.duration) {
-      // 若有松手防回弹锁，检查原生进度是否已追上目标，或超时释放。
+      // 若有松手防回弹锁，检查原生进度是否已追上目标；超时由 Timer 兜底。
       if (_pendingSeekRatio != null && total > 0) {
         final targetMs = _pendingSeekRatio! * total;
         final arrived = (widget.position.inMilliseconds - targetMs).abs() <= 900;
-        final expired =
-            _pendingSeekUntil != null && now.isAfter(_pendingSeekUntil!);
-        if (arrived || expired) {
-          _pendingSeekRatio = null;
-          _pendingSeekUntil = null;
-        }
+        if (arrived) _cancelPendingSeek();
       }
 
       if (_pendingSeekRatio == null) {
         final incomingMs = widget.position.inMilliseconds.toDouble();
-        // 正常顺播时如果插值只超前了一点点（< 220ms），保留平滑连续性不往回跳。
-        final isForwardDrift = widget.isPlaying &&
-            _scrubRatio == null &&
-            _displayMs > incomingMs &&
-            (_displayMs - incomingMs) < 220;
-        _anchorPos = isForwardDrift
-            ? Duration(milliseconds: _displayMs.round())
-            : widget.position;
-        _anchorAt = now;
-        if (!isForwardDrift) {
-          _displayMs = incomingMs;
+        final justStopped = !widget.isPlaying && oldWidget.isPlaying;
+        if (justStopped && _scrubRatio == null && _displayMs > incomingMs) {
+          // 暂停 / 开始缓冲与滞后 position 同帧到达时，保留当前视觉位置。
+          final held = total > 0
+              ? _displayMs.clamp(0.0, total.toDouble())
+              : _displayMs;
+          _displayMs = held;
+          _anchorPos = Duration(milliseconds: held.round());
+          _anchorAt = now;
+        } else {
+          // 正常顺播时如果插值只超前了一点点（< 220ms），保留平滑连续性不往回跳。
+          final isForwardDrift = widget.isPlaying &&
+              _scrubRatio == null &&
+              _displayMs > incomingMs &&
+              (_displayMs - incomingMs) < 220;
+          _anchorPos = isForwardDrift
+              ? Duration(milliseconds: _displayMs.round())
+              : widget.position;
+          _anchorAt = now;
+          if (!isForwardDrift) {
+            _displayMs = incomingMs;
+          }
         }
       }
     } else if (!widget.isPlaying && oldWidget.isPlaying) {
-      // 刚暂停时把当前视觉位置钉死在真实进度上。
-      _anchorPos = widget.position;
+      // 刚暂停 / 进入缓冲：不拿滞后 position 把进度条拉回去，以当前显示值为锚点。
+      final held = total > 0
+          ? _displayMs.clamp(0.0, total.toDouble())
+          : _displayMs;
+      _displayMs = held;
+      _anchorPos = Duration(milliseconds: held.round());
       _anchorAt = now;
-      _displayMs = widget.position.inMilliseconds.toDouble();
     } else if (widget.isPlaying && !oldWidget.isPlaying) {
-      // 刚恢复播放时重置时钟起点，避免把暂停期间的时长算进插值。
-      _anchorPos = widget.position;
+      // 恢复播放：重置时钟起点，并把视觉位置衔接到真实进度上。
+      final incomingMs = widget.position.inMilliseconds.toDouble();
+      final held = _displayMs > incomingMs ? _displayMs : incomingMs;
+      final next = total > 0 ? held.clamp(0.0, total.toDouble()) : held;
+      _displayMs = next;
+      _anchorPos = Duration(milliseconds: next.round());
       _anchorAt = now;
-      _displayMs = widget.position.inMilliseconds.toDouble();
+    }
+
+    if (widget.playbackSpeed != oldWidget.playbackSpeed) {
+      // 倍速变化时以当前显示位置重设锚点，避免旧锚点 × 新速度导致瞬间跳变。
+      final held = total > 0
+          ? _displayMs.clamp(0.0, total.toDouble())
+          : _displayMs;
+      _displayMs = held;
+      _anchorPos = Duration(milliseconds: held.round());
+      _anchorAt = now;
     }
 
     _syncTicker();
@@ -123,6 +155,7 @@ class _VideoSeekBarState extends State<VideoSeekBar>
 
   @override
   void dispose() {
+    _pendingSeekTimer?.cancel();
     _ticker.dispose();
     super.dispose();
   }
@@ -169,10 +202,9 @@ class _VideoSeekBarState extends State<VideoSeekBar>
   void _start(double dx, double width) {
     if (widget.duration <= Duration.zero) return;
     final ratio = _ratioAt(dx, width);
+    _cancelPendingSeek();
     setState(() {
       _scrubRatio = ratio;
-      _pendingSeekRatio = null;
-      _pendingSeekUntil = null;
     });
     _syncTicker();
     widget.onScrubChanged(true);
@@ -192,13 +224,29 @@ class _VideoSeekBarState extends State<VideoSeekBar>
     final target = _target(ratio);
     widget.onSeek(target);
     if (mounted) {
+      _pendingSeekTimer?.cancel();
+      final token = ++_pendingSeekToken;
       setState(() {
         _scrubRatio = null;
         _pendingSeekRatio = ratio;
-        _pendingSeekUntil = DateTime.now().add(const Duration(milliseconds: 550));
         _anchorPos = target;
         _anchorAt = DateTime.now();
         _displayMs = target.inMilliseconds.toDouble();
+      });
+      _pendingSeekTimer = Timer(const Duration(milliseconds: 550), () {
+        if (!mounted ||
+            token != _pendingSeekToken ||
+            _pendingSeekRatio == null) {
+          return;
+        }
+        setState(() {
+          _pendingSeekRatio = null;
+          // 锁超时说明 seek 未落地（如暂停态 seekTo 失败），回到控制器真实进度。
+          _displayMs = widget.position.inMilliseconds.toDouble();
+          _anchorPos = widget.position;
+          _anchorAt = DateTime.now();
+        });
+        _syncTicker();
       });
       _syncTicker();
     }

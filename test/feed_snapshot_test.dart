@@ -145,6 +145,35 @@ void main() {
     }
   });
 
+  test('clearFeedSnapshots 同时删除正式快照与残留的 .tmp 文件', () async {
+    final dir = await Directory.systemTemp.createTemp('hobo_feed_snapshot_clear_');
+    try {
+      final store = await Store.open(dir);
+      store.saveFeedSnapshot(
+        '42',
+        'follow',
+        FeedSnapshot(
+          items: [_status('s1', '第一条')],
+          anchorId: 's1',
+          index: 0,
+          offset: 0,
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      final tmp = File('${dir.path}${Platform.pathSeparator}feed_snapshots.json.tmp');
+      await tmp.writeAsString('old-account-snapshot');
+
+      store.clearFeedSnapshots();
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(File('${dir.path}${Platform.pathSeparator}feed_snapshots.json').existsSync(), isFalse);
+      expect(tmp.existsSync(), isFalse);
+      expect(store.feedSnapshot('42', 'follow'), isNull);
+    } finally {
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    }
+  });
+
   test('FeedController 恢复快照后不自动联网，续页沿用上次游标', () async {
     var calls = 0;
     String? seenCursor;

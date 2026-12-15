@@ -5,6 +5,7 @@
 /// 返回先回发现页。
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
@@ -59,12 +60,18 @@ class _FakeRepo extends Repo {
     return const FeedPage([], null);
   }
 
+  final Map<String, Completer<List<TopicItem>>> topicCompleters = {};
+
   @override
   Future<List<TopicItem>> searchTopics(
     String query, {
     int page = 1,
     bool force = false,
-  }) async => const [];
+  }) {
+    final pending = topicCompleters.remove(query);
+    if (pending != null) return pending.future;
+    return Future.value(const <TopicItem>[]);
+  }
 }
 
 void main() {
@@ -309,5 +316,37 @@ void main() {
 
     expect(repo.searchCalls, 2);
     expect(repo.lastQuery, '新词');
+  });
+
+  testWidgets('旧关键词话题响应不会串到新搜索的话题页', (tester) async {
+    final pendingA = Completer<List<TopicItem>>();
+    repo.topicCompleters['A'] = pendingA;
+    await tester.pumpWidget(host(const SearchPage(showBack: false)));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'A');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, '搜索'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('话题'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(repo.topicCompleters, isEmpty);
+
+    // A 的话题请求仍在途，改搜 B 并切到 B 的话题页。
+    await tester.enterText(find.byType(TextField), 'B');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(TextButton, '搜索'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('话题'));
+    await tester.pumpAndSettle();
+    expect(find.text('没有找到相关话题'), findsOneWidget);
+
+    // A 的旧响应回来，不能覆盖 B 的话题页。
+    pendingA.complete(const [TopicItem(title: '旧话题A')]);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('旧话题A'), findsNothing);
+    expect(find.text('没有找到相关话题'), findsOneWidget);
   });
 }

@@ -625,7 +625,8 @@ class _RepostChainBlockState extends State<_RepostChainBlock> {
   @override
   void didUpdateWidget(covariant _RepostChainBlock oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.initiallyExpanded != widget.initiallyExpanded) {
+    if (oldWidget.chain != widget.chain ||
+        oldWidget.initiallyExpanded != widget.initiallyExpanded) {
       _expanded = widget.initiallyExpanded;
     }
   }
@@ -762,21 +763,27 @@ class _RepostHopTileState extends State<_RepostHopTile> {
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
     final hop = widget.hop;
-    _authorRecognizer?.dispose();
-    _authorRecognizer = null;
+    final hasAuthor = hop.author != null && hop.author!.isNotEmpty;
+    final linkable = hasAuthor &&
+        hop.authorUrl != null &&
+        hop.authorUrl!.isNotEmpty &&
+        widget.onLink != null;
+    if (linkable) {
+      // recognizer 跨 rebuild 复用，只更新回调；放在 build 里 dispose 会让
+      // WeiboText 缓存中的旧 TextSpan 继续引用已释放的 recognizer。
+      final recognizer = _authorRecognizer ??= TapGestureRecognizer();
+      recognizer.onTap = () => widget.onLink?.call(hop.authorUrl!);
+    } else if (_authorRecognizer != null) {
+      _authorRecognizer!.dispose();
+      _authorRecognizer = null;
+    }
 
     final prefixSpans = <InlineSpan>[];
-    if (hop.author != null && hop.author!.isNotEmpty) {
-      if (hop.authorUrl != null &&
-          hop.authorUrl!.isNotEmpty &&
-          widget.onLink != null) {
-        _authorRecognizer = TapGestureRecognizer()
-          ..onTap = () => widget.onLink!(hop.authorUrl!);
-      }
+    if (hasAuthor) {
       prefixSpans.add(
         TextSpan(
           text: '${hop.author!} ',
-          recognizer: _authorRecognizer,
+          recognizer: linkable ? _authorRecognizer : null,
           style: TextStyle(
             fontWeight: FontWeight.w600,
             color: scheme.onSurface,
@@ -1749,6 +1756,7 @@ class _RetweetBlockState extends State<RetweetBlock> {
   bool _expanded = false;
   bool _overflow = false;
   bool _loading = false;
+  bool _loadFailed = false;
   String? _fullHtml;
 
   String get _displayHtml => _fullHtml ?? widget.status.textHtml;
@@ -1769,6 +1777,7 @@ class _RetweetBlockState extends State<RetweetBlock> {
       _expanded = false;
       _overflow = false;
       _loading = false;
+      _loadFailed = false;
       _fullHtml = null;
       if (widget.detail && isTruncatedWeiboHtml(widget.status.textHtml)) {
         WidgetsBinding.instance.addPostFrameCallback(
@@ -1795,23 +1804,34 @@ class _RetweetBlockState extends State<RetweetBlock> {
     if (!mounted || _loading || _fullHtml != null) return;
     final targetId = widget.status.id;
     if (targetId.isEmpty) return;
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _loadFailed = false;
+    });
     try {
       final text = await _fetchFullText(targetId);
       if (!mounted || widget.status.id != targetId) return;
       setState(() {
-        if (text != null && text.isNotEmpty) _fullHtml = text;
+        if (text != null && text.isNotEmpty) {
+          _fullHtml = text;
+          _loadFailed = false;
+        } else {
+          _loadFailed = true;
+        }
         _loading = false;
       });
     } on Object {
       if (!mounted || widget.status.id != targetId) return;
-      setState(() => _loading = false);
+      setState(() {
+        _loading = false;
+        _loadFailed = true;
+      });
     }
   }
 
   Future<void> _expand() async {
     if (_loading || _expanded) return;
-    if (!isTruncatedWeiboHtml(_displayHtml)) {
+    if (_fullHtml != null || !isTruncatedWeiboHtml(_displayHtml)) {
       setState(() => _expanded = true);
       return;
     }
@@ -1903,7 +1923,18 @@ class _RetweetBlockState extends State<RetweetBlock> {
     required bool collapsed,
   }) {
     if (widget.detail) {
-      return _loading ? _mutedHint(context, '正在展开全文…') : null;
+      if (_loading) return _mutedHint(context, '正在展开全文…');
+      if (_loadFailed && isTruncatedWeiboHtml(_displayHtml)) {
+        return _textAction(
+          context,
+          label: '重新加载全文',
+          color: scheme.primary.withValues(alpha: 0.85),
+          onTap: () {
+            _loadDetailFullText();
+          },
+        );
+      }
+      return null;
     }
     if (!collapsed) {
       return _textAction(
@@ -1914,7 +1945,7 @@ class _RetweetBlockState extends State<RetweetBlock> {
       );
     }
     if (_loading) return _mutedHint(context, '正在展开全文…');
-    if (!_overflow) return null;
+    if (!_overflow && !isTruncatedWeiboHtml(_displayHtml)) return null;
     return _textAction(
       context,
       label: '展开全文',
@@ -1982,6 +2013,7 @@ class _RetweetBlockState extends State<RetweetBlock> {
                 curve: Curves.easeOutCubic,
                 alignment: Alignment.topCenter,
                 child: WeiboText(
+                  key: ValueKey(widget.status.id),
                   html: _displayHtml,
                   style: context.tuneText(
                     AppTextStyle.body,

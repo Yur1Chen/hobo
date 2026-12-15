@@ -648,6 +648,7 @@ class _LiquidGlassHostLayer extends ContainerLayer {
         quality == LiquidGlassQuality.standard && devicePixelRatio > 2.0
         ? math.min(devicePixelRatio / 2.0, math.max(1.0, frostFloor))
         : 1.0;
+    final sideDivisor = (longest / maxSide).ceilToDouble();
     final desired = math.max(
       densityDivisor,
       math.max(
@@ -655,11 +656,16 @@ class _LiquidGlassHostLayer extends ContainerLayer {
           _maxDivisor.toDouble(),
           math.max(1.0, frostFloor.floorToDouble()),
         ),
-        (longest / maxSide).ceilToDouble(),
+        sideDivisor,
       ),
     );
+    // frostFloor 保底会压低 divisor 以维持模糊采样量，但单边采集上限是硬约束，
+    // 不能再被 frostFloor 覆盖（否则低 blur 大区域会生成超过 maxSide 的纹理）。
     final divisor = captured * stretch > 0
-        ? math.min(desired, math.max(1.0, frostFloor))
+        ? math.max(
+            sideDivisor,
+            math.min(desired, math.max(1.0, frostFloor)),
+          )
         : desired;
     final scale = devicePixelRatio / divisor;
     final frost = captured * stretch * scale;

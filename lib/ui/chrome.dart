@@ -153,8 +153,10 @@ class ChromeController extends ChangeNotifier {
     final idleUs = _lastDragUs > 0
         ? _clock.elapsedMicroseconds - _lastDragUs
         : 0;
-    final velocity = idleUs > _velocityIdleCutoffUs ? 0.0 : _dragVelocity;
-    final last = _lastDragDelta;
+    final idle = idleUs > _velocityIdleCutoffUs;
+    final velocity = idle ? 0.0 : _dragVelocity;
+    // 手指停住超时后不能再拿停顿前的单步位移当「快速滑动」。
+    final last = idle ? 0.0 : _lastDragDelta;
     _resetTracking();
 
     if (_reveal <= 0.001) {

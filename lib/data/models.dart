@@ -837,6 +837,7 @@ class Status {
   String get plainText => stripHtml(textHtml);
 
   Status copyWith({
+    String? textHtml,
     bool? liked,
     bool? favorited,
     int? attitudes,
@@ -847,7 +848,7 @@ class Status {
     return Status(
       id: id,
       mid: mid,
-      textHtml: textHtml,
+      textHtml: textHtml ?? this.textHtml,
       createdAt: createdAt,
       source: source,
       user: user ?? this.user,
@@ -1188,6 +1189,8 @@ List<StatusMedia> _buildMedia({
       out[existingAt] = StatusMedia.video(
         _mergeVideo(out[existingAt].video!, video),
       );
+      if (coverKey.isNotEmpty) videoAtCover[coverKey] = existingAt;
+      if (pathKey.isNotEmpty) videoAtPath[pathKey] = existingAt;
       return;
     }
     if (coverKey.isNotEmpty && seenCovers.contains(coverKey)) return;
@@ -1263,10 +1266,12 @@ List<StatusMedia> _buildMedia({
 /// 同一条视频被不同字段各描述一次时，合成更完整的那一版：
 /// 标题、清晰度列表取有的那一侧，地址与清晰度对不上时以清晰度为准。
 VideoInfo _mergeVideo(VideoInfo base, VideoInfo extra) {
-  final qualities = extra.qualities.length > base.qualities.length
-      ? extra.qualities
-      : base.qualities;
-  var url = firstNonEmpty([base.url, extra.url]);
+  final useExtra = extra.qualities.length > base.qualities.length;
+  final qualities = useExtra ? extra.qualities : base.qualities;
+  // 清晰度列表变长时，默认地址必须跟随提供该列表一侧的优选地址，
+  // 不能直接取 qualities.first（那通常是最高分辨率/HEVC 档）。
+  final preferredUrl = useExtra ? extra.url : base.url;
+  var url = firstNonEmpty([preferredUrl, base.url, extra.url]);
   if (url.isNotEmpty &&
       qualities.isNotEmpty &&
       !qualities.any((quality) => quality.url == url)) {
@@ -1307,6 +1312,8 @@ List<StatusMedia>? _mediaFromCache(Map<String, dynamic> o) {
       out[existingAt] = StatusMedia.video(
         _mergeVideo(out[existingAt].video!, video),
       );
+      if (coverKey.isNotEmpty) videoAtCover[coverKey] = existingAt;
+      if (pathKey.isNotEmpty) videoAtPath[pathKey] = existingAt;
       return;
     }
     if (coverKey.isNotEmpty && seenCovers.contains(coverKey)) return;
@@ -2059,7 +2066,8 @@ FeedPage parseRepostPage(
   if (total > 0) {
     hasMore = loaded < total;
   } else {
-    hasMore = items.length >= 10;
+    // 用原始条目数判断是否满页：解析失败的条目不应让整页被误判成末页。
+    hasMore = raw.length >= 10;
   }
   return FeedPage(items, null, hasMore: items.isNotEmpty && hasMore);
 }

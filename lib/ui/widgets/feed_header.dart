@@ -236,6 +236,28 @@ class _FeedTabMenuRoute extends PopupRoute<FeedTabSelection> {
   @override
   Duration get reverseTransitionDuration => const Duration(milliseconds: 120);
 
+  Animation<double>? _curveParent;
+  CurvedAnimation? _curve;
+
+  CurvedAnimation _curveFor(Animation<double> animation) {
+    if (_curve == null || _curveParent != animation) {
+      _curve?.dispose();
+      _curveParent = animation;
+      _curve = CurvedAnimation(
+        parent: animation,
+        curve: Curves.easeOutCubic,
+        reverseCurve: Curves.easeInCubic,
+      );
+    }
+    return _curve!;
+  }
+
+  @override
+  void dispose() {
+    _curve?.dispose();
+    super.dispose();
+  }
+
   @override
   Widget buildPage(
     BuildContext context,
@@ -256,11 +278,7 @@ class _FeedTabMenuRoute extends PopupRoute<FeedTabSelection> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    final curved = CurvedAnimation(
-      parent: animation,
-      curve: Curves.easeOutCubic,
-      reverseCurve: Curves.easeInCubic,
-    );
+    final curved = _curveFor(animation);
     return FadeTransition(
       opacity: curved,
       child: SlideTransition(
@@ -448,19 +466,49 @@ class _FeedSidebarRoute extends PopupRoute<FeedSidebarAction> {
   ) => child;
 }
 
-class _FeedSidebarPage extends StatelessWidget {
+class _FeedSidebarPage extends StatefulWidget {
   const _FeedSidebarPage({required this.animation});
 
   final Animation<double> animation;
 
   @override
+  State<_FeedSidebarPage> createState() => _FeedSidebarPageState();
+}
+
+class _FeedSidebarPageState extends State<_FeedSidebarPage> {
+  late CurvedAnimation _curved;
+
+  @override
+  void initState() {
+    super.initState();
+    _curved = _makeCurve(widget.animation);
+  }
+
+  CurvedAnimation _makeCurve(Animation<double> animation) => CurvedAnimation(
+    parent: animation,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  );
+
+  @override
+  void didUpdateWidget(covariant _FeedSidebarPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animation != widget.animation) {
+      _curved.dispose();
+      _curved = _makeCurve(widget.animation);
+    }
+  }
+
+  @override
+  void dispose() {
+    _curved.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
-    final curved = CurvedAnimation(
-      parent: animation,
-      curve: Curves.easeOutCubic,
-      reverseCurve: Curves.easeInCubic,
-    );
+    final curved = _curved;
     final padding = MediaQuery.paddingOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {

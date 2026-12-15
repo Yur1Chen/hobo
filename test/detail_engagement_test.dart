@@ -46,10 +46,23 @@ class _FakeDetailRepo extends Repo {
   bool failRepostsOnce = false;
   bool emptyLikes = false;
   bool failCommentsMore = false;
+  bool failCommentsFirst = false;
   int commentMoreCalls = 0;
+  final List<bool> commentForces = [];
+  final List<bool> repostForces = [];
+  final List<bool> likeForces = [];
+  Status detailStatus = _status;
+  String? fullText;
+  final List<String> fullTextIds = [];
 
   @override
-  Future<Status?> detail(String id, {bool force = false}) async => _status;
+  Future<Status?> detail(String id, {bool force = false}) async => detailStatus;
+
+  @override
+  Future<String?> statusFullText(String id, {bool force = false}) async {
+    fullTextIds.add(id);
+    return fullText;
+  }
 
   @override
   Future<CommentPage> comments(
@@ -61,6 +74,10 @@ class _FakeDetailRepo extends Repo {
     int page = 1,
     bool force = false,
   }) async {
+    commentForces.add(force);
+    if (failCommentsFirst && (maxId == null || maxId.isEmpty)) {
+      throw Exception('评论接口失败');
+    }
     if (maxId != null && maxId.isNotEmpty) {
       commentMoreCalls++;
       if (failCommentsMore) throw Exception('暂无数据');
@@ -96,6 +113,7 @@ class _FakeDetailRepo extends Repo {
     int loadedBefore = 0,
     bool force = false,
   }) async {
+    repostForces.add(force);
     repostPages.add(page);
     if (failRepostsOnce) {
       failRepostsOnce = false;
@@ -140,6 +158,7 @@ class _FakeDetailRepo extends Repo {
     int page = 1,
     bool force = false,
   }) async {
+    likeForces.add(force);
     likePages.add(page);
     if (emptyLikes) return const [];
     if (page == 1) {
@@ -434,6 +453,70 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('还没有人赞'), findsOneWidget);
+    });
+
+    testWidgets('主楼长微博在详情页自动回源全文', (tester) async {
+      const truncated = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '截断预览...<a href="/status/100">全文</a>',
+        createdAt: '',
+        source: '',
+        user: User(id: 'u1', name: '作者'),
+      );
+      repo.detailStatus = truncated;
+      repo.fullText = '这是完整的微博正文内容';
+      await tester.pumpWidget(
+        host(
+          const DetailPage(statusId: '100', mid: '100', status: truncated),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(repo.fullTextIds, contains('100'));
+      expect(
+        find.textContaining('这是完整的微博正文内容', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('正在展开全文…'), findsNothing);
+    });
+
+    testWidgets('评论首屏失败展示错误可重试，且详情互动列表始终强制回源', (tester) async {
+      repo.failCommentsFirst = true;
+      await tester.pumpWidget(
+        host(
+          const DetailPage(statusId: '100', mid: '100', status: _status),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('还没有评论'), findsNothing);
+      expect(find.textContaining('评论接口失败'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+
+      repo.failCommentsFirst = false;
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(find.text('评论内容'), findsOneWidget);
+
+      final tabs = find.byKey(const ValueKey('detail-engagement-tabs'));
+      await tester.tap(
+        find.descendant(of: tabs, matching: find.text('转发 3')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('加载更多转发'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(of: tabs, matching: find.text('赞 6')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('加载更多点赞用户'));
+      await tester.pumpAndSettle();
+
+      expect(repo.commentForces, isNotEmpty);
+      expect(repo.commentForces.every((force) => force), isTrue);
+      expect(repo.repostForces, isNotEmpty);
+      expect(repo.repostForces.every((force) => force), isTrue);
+      expect(repo.likeForces, isNotEmpty);
+      expect(repo.likeForces.every((force) => force), isTrue);
     });
 
     testWidgets('加载更多评论失败保留按钮，成功后追加评论并收尾', (tester) async {
