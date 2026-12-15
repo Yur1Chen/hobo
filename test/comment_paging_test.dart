@@ -38,4 +38,47 @@ void main() {
     expect(appendUnique(list, const <String>[], (s) => s), 0);
     expect(list, ['a']);
   });
+
+  group('热门评论页收尾', () {
+    Map<String, dynamic> hotData({
+      required int max,
+      required String maxId,
+      int maxIdType = 0,
+    }) => {
+      'data': [
+        {'id': 'c1', 'text': '评论一'},
+        {'id': 'c2', 'text': '评论二'},
+      ],
+      'max': max,
+      'max_id': maxId,
+      'max_id_type': maxIdType,
+    };
+
+    test('只有一页（max == 1）时忽略接口多余的非零游标', () {
+      final page = parseHotCommentPage(
+        hotData(max: 1, maxId: '5375683826290186'),
+      );
+      expect(page.items.length, 2);
+      expect(page.maxId, isEmpty, reason: '首屏已经全部展示完，不该再显示加载更多');
+    });
+
+    test('多页（max > 1）保留游标继续翻页', () {
+      final page = parseHotCommentPage(
+        hotData(max: 2, maxId: '5375683826290186', maxIdType: 1),
+      );
+      expect(page.maxId, '5375683826290186');
+      expect(page.maxIdType, 1);
+    });
+
+    test('max_id 为 0 或缺失 max 时仍按游标判断', () {
+      expect(parseHotCommentPage(hotData(max: 3, maxId: '0')).maxId, isEmpty);
+      final noMax = parseHotCommentPage({
+        'data': [
+          {'id': 'c1'},
+        ],
+        'max_id': 'cursor-1',
+      });
+      expect(noMax.maxId, 'cursor-1');
+    });
+  });
 }

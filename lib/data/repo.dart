@@ -1780,16 +1780,7 @@ class Repo extends ChangeNotifier {
     _ensureCommentOk(root);
     final data = root.obj('data');
     if (data == null) return const CommentPage([], '', 0);
-    final items = <Comment>[];
-    for (final item in data.arr('data') ?? const []) {
-      final comment = Comment.from(jObj(item));
-      if (comment != null) items.add(comment);
-    }
-    return CommentPage(
-      items,
-      _nextCursor(data.str('max_id')),
-      data.intOf('max_id_type'),
-    );
+    return parseHotCommentPage(data);
   }
 
   /// 楼中楼：热门榜只内联几条预览，完整回复走 `comments/hotFlowChild`。
