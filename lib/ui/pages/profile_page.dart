@@ -124,9 +124,9 @@ class _ProfilePageState extends State<ProfilePage>
   }
 
   /// 主格（「我」）和首页一样走顶栏 / 底栏跟手进度；push 进来的主页仍按阈值二值藏顶栏。
-  /// 惯性滚动阶段（dragging=false）不再拖动，交给吸附动画收尾。
+  /// 惯性滚动阶段（dragging=false）也按方向累计，快速下滑收起、快速上滑露出。
   void _handleScroll(double delta, bool atTop, bool dragging) {
-    if (_restoringScroll) return;
+    if (_restoringScroll || !TickerMode.valuesOf(context).enabled) return;
     if (_isTab) {
       final chrome = context.read<ChromeController>();
       if (atTop) {
@@ -134,7 +134,11 @@ class _ProfilePageState extends State<ProfilePage>
         return;
       }
       if (delta == 0) return;
-      if (dragging) chrome.dragReveal(delta);
+      if (dragging) {
+        chrome.dragReveal(delta);
+      } else {
+        chrome.flingReveal(delta);
+      }
       return;
     }
     if (atTop) {
@@ -161,7 +165,7 @@ class _ProfilePageState extends State<ProfilePage>
   }
 
   void _handleScrollRelease() {
-    if (!_isTab || _restoringScroll) return;
+    if (!_isTab || _restoringScroll || !TickerMode.valuesOf(context).enabled) return;
     context.read<ChromeController>().releaseReveal();
   }
 
@@ -455,6 +459,7 @@ class _ProfilePageState extends State<ProfilePage>
 
   bool _onScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
+    final shortList = notification.metrics.maxScrollExtent <= 120;
     if (notification is ScrollStartNotification) {
       if (notification.dragDetails != null) _dragging = true;
     } else if (notification is ScrollUpdateNotification) {
@@ -468,15 +473,17 @@ class _ProfilePageState extends State<ProfilePage>
       final delta = pixels - _lastPixels;
       _lastPixels = pixels;
       final dragging = notification.dragDetails != null;
-      if (delta.abs() > 0.5) {
-        _handleScroll(delta, pixels <= 8, dragging);
+      if (shortList) {
+        _handleScroll(0, true, false);
+      } else if (delta.abs() > 0.5) {
+        _handleScroll(delta, pixels <= 24, dragging);
       }
     } else if (notification is ScrollEndNotification) {
       if (_dragging) {
         _dragging = false;
         _handleScrollRelease();
       }
-      _handleScroll(0, notification.metrics.pixels <= 8, false);
+      _handleScroll(0, shortList || notification.metrics.pixels <= 24, false);
     }
     if (notification.metrics.extentAfter < 600) {
       _scheduleLoadMore();

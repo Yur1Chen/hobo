@@ -559,6 +559,29 @@ void main() {
     expect(await scaleAt(LiquidGlassQuality.standard), lessThan(1));
   });
 
+  testWidgets('the standard tier keeps frost above two texels on high-DPR low blur', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 3.5;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const lowBlur = LiquidGlassStyle(tint: Colors.transparent, blur: 1.0);
+    await tester.pumpWidget(
+      _app(
+        Stack(
+          children: [
+            const Positioned.fill(child: ColoredBox(color: _red)),
+            _pane(const Rect.fromLTWH(40, 40, 120, 80), style: lowBlur),
+          ],
+        ),
+        quality: LiquidGlassQuality.standard,
+      ),
+    );
+
+    final pane = _capture().panes.single;
+    expect(lowBlur.blur * pane.scale, greaterThanOrEqualTo(2.0 - 1e-9));
+    expect(pane.scale, closeTo(2.0, 1e-9));
+  });
+
   testWidgets('a pane under a layer of its own reads only that layer', (
     tester,
   ) async {

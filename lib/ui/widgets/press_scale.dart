@@ -153,6 +153,8 @@ class _PressScaleState extends State<PressScale>
   @override
   Widget build(BuildContext context) {
     final curve = _curve;
+    // 始终保持 AnimatedBuilder -> Transform.scale 节点结构稳定，
+    // 避免首次按压懒创建控制器时卸载重挂内部 Hero / RemoteImage 子树。
     return Listener(
       onPointerDown: _onDown,
       onPointerMove: _onMove,

@@ -237,7 +237,15 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
           ? ProfilePage(key: ValueKey('me-$uid'), showBack: false)
           : const _GuestMePage(),
     ];
-    final tabs = IndexedStack(index: _index, children: pages);
+    // 非当前 Tab 暂停 Ticker：避免隐藏页的惯性滚动 / 动画继续驱动共享
+    // ChromeController，或悄悄消耗帧预算。
+    final tabs = IndexedStack(
+      index: _index,
+      children: [
+        for (var i = 0; i < pages.length; i++)
+          TickerMode(enabled: _index == i, child: pages[i]),
+      ],
+    );
     // 10 寸以上的平板（短边 ≥ 600dp 且够宽）把详情放右栏：左列表点一条，
     // 右栏就地展开，来回比较不用退页面。手机形态这个分支不存在。
     final twoPane = context.canShowTwoPane;
@@ -291,12 +299,12 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
               blurEffects && dockGlassStyle == DockGlassPreset.crystal,
           glassStyle: glassStyle,
           // 滚动隐藏只对底栏有意义：侧栏收起来等于把导航收没了。
+          // 纯位移 + 渐隐（不做缩放），保持 LiquidGlass 采样尺寸恒定，
+          // 避免底栏滑出过程中每帧重建 Impeller 离屏纹理。
           dockWrapper: (context, dock) => HoboChromeReveal(
             chrome: context.read<ChromeController>(),
             hiddenOffset: const Offset(0, 1),
             fade: true,
-            hiddenScale: 0.92,
-            scaleAlignment: Alignment.bottomCenter,
             child: dock,
           ),
         ),

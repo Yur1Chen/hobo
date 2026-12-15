@@ -98,24 +98,27 @@ class _HoboAppState extends State<HoboApp> {
     }
   }
 
-  ThemeData _themeFor(Brightness brightness) {
+  ThemeData _themeFor(
+    Brightness brightness, {
+    required int accentColor,
+    required bool monetCards,
+  }) {
     final dark = brightness == Brightness.dark;
-    final configured = widget.settings.accentColor;
     final monet = dark ? _monetDark : _monetLight;
     // 默认（0）时优先跟随系统壁纸取色，并且直接拿 Monet 那一档当强调色。
-    final argb = configured == 0 && monet != null
+    final argb = accentColor == 0 && monet != null
         ? monet.toARGB32()
-        : accentArgbAt(configured, dark: dark);
+        : accentArgbAt(accentColor, dark: dark);
     final scheme = hoboTheme(
       brightness: brightness,
       accentArgb: argb,
-      tintCards: widget.settings.monetCards && monet != null,
-      exactAccent: configured == 0 ? monet : null,
+      tintCards: monetCards && monet != null,
+      exactAccent: accentColor == 0 ? monet : null,
     );
     // 字号与字重由 PrismApp 的独立作用域驱动，不放进 ThemeData 缓存键，
     // 避免调节滑块时触发全屏 ThemeCrossFade 截屏过渡。
     final key =
-        '${brightness.name}-${scheme.colorScheme.primary.toARGB32()}-${widget.settings.monetCards}';
+        '${brightness.name}-${scheme.colorScheme.primary.toARGB32()}-$monetCards';
     if (_themes.length > 16) _themes.clear();
     return _themes.putIfAbsent(key, () => scheme);
   }
@@ -140,9 +143,38 @@ class _HoboAppState extends State<HoboApp> {
           create: (_) => ChromeController(),
         ),
       ],
-      child: Consumer<Settings>(
-        builder: (context, settings, _) {
-          final themeMode = switch (settings.darkMode) {
+      // 只订阅 PrismApp 真正依赖的外观与布局字段，避免切栏目、写搜索历史等
+      // 无关设置变更触发整棵应用树重建。
+      child: Builder(
+        builder: (context) {
+          final (
+            :darkMode,
+            :accentColor,
+            :monetCards,
+            :fontScale,
+            :blurEffects,
+            :tabletLayout,
+          ) = context.select<
+            Settings,
+            ({
+              int darkMode,
+              int accentColor,
+              bool monetCards,
+              double fontScale,
+              bool blurEffects,
+              TabletLayout tabletLayout,
+            })
+          >(
+            (s) => (
+              darkMode: s.darkMode,
+              accentColor: s.accentColor,
+              monetCards: s.monetCards,
+              fontScale: s.fontScale,
+              blurEffects: s.blurEffects,
+              tabletLayout: s.tabletLayout,
+            ),
+          );
+          final themeMode = switch (darkMode) {
             1 => ThemeMode.light,
             2 => ThemeMode.dark,
             _ => ThemeMode.system,
@@ -150,15 +182,23 @@ class _HoboAppState extends State<HoboApp> {
           return PrismApp(
             title: 'Hobo',
             debugShowCheckedModeBanner: false,
-            theme: _themeFor(Brightness.light),
-            darkTheme: _themeFor(Brightness.dark),
+            theme: _themeFor(
+              Brightness.light,
+              accentColor: accentColor,
+              monetCards: monetCards,
+            ),
+            darkTheme: _themeFor(
+              Brightness.dark,
+              accentColor: accentColor,
+              monetCards: monetCards,
+            ),
             themeMode: themeMode,
-            textScale: settings.fontScale,
+            textScale: fontScale,
             minTextScale: fontScaleMin,
             maxTextScale: fontScaleMax,
             // 「模糊效果」是总开关：关掉时顶栏退回实色，底栏也不走玻璃 shader。
             // 液态玻璃固定标准档，不再让用户分级。
-            liquidGlass: settings.blurEffects
+            liquidGlass: blurEffects
                 ? LiquidGlassQuality.standard
                 : null,
             localizationsDelegates: HoboUiLocalizations.delegates,
@@ -172,7 +212,7 @@ class _HoboAppState extends State<HoboApp> {
               // 「平板模式」决定这一棵树的形态：auto 交给屏幕尺寸，tablet / phone
               // 直接钉死。触屏的弹窗口径不变，所以手机上强制平板也不会变桌面式弹窗。
               child: AdaptiveLayoutScope(
-                layout: switch (settings.tabletLayout) {
+                layout: switch (tabletLayout) {
                   TabletLayout.auto => AdaptiveLayout.auto,
                   TabletLayout.tablet => AdaptiveLayout.tablet,
                   TabletLayout.phone => AdaptiveLayout.phone,

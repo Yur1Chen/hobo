@@ -110,6 +110,41 @@ void main() {
     }
   });
 
+  test('Store 超过 10 条快照异步编码落盘，urgent 写入优先保留最新状态', () async {
+    final dir = await Directory.systemTemp.createTemp('hobo_feed_snapshot_async_');
+    try {
+      final store = await Store.open(dir);
+      final items = [
+        for (var i = 0; i < 11; i++) _status('s$i', '第 $i 条'),
+      ];
+      store.saveFeedSnapshot(
+        '42',
+        'follow',
+        FeedSnapshot(items: items, anchorId: 's0', index: 0, offset: 0),
+      );
+      store.saveFeedSnapshot(
+        '42',
+        'follow',
+        FeedSnapshot(items: items, anchorId: 's10', index: 10, offset: 20),
+        urgent: true,
+      );
+
+      FeedSnapshot? read;
+      for (var i = 0; i < 40; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        final reopened = await Store.open(dir);
+        read = reopened.feedSnapshot('42', 'follow');
+        if (read?.anchorId == 's10') break;
+      }
+      expect(read, isNotNull);
+      expect(read!.anchorId, 's10');
+      expect(read.items.length, 11);
+    } finally {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    }
+  });
+
   test('FeedController 恢复快照后不自动联网，续页沿用上次游标', () async {
     var calls = 0;
     String? seenCursor;

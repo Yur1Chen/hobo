@@ -54,6 +54,10 @@ class _FeedPageState extends State<FeedPage>
   bool _restoring = false;
   String _displayedTabKey = '';
 
+  /// 这个页面创建时所属账号：切号 / 登出后旧页面 dispose 保存不能写进新账号。
+  String _ownerId = '';
+  bool _ownerCaptured = false;
+
   /// 顶栏栏目下拉与信息流共用的一条弹簧。
   late final HoboPagerController _pager = HoboPagerController(vsync: this);
 
@@ -70,6 +74,10 @@ class _FeedPageState extends State<FeedPage>
     _settings = context.read<Settings>();
     _repo = context.read<Repo>();
     _store = context.read<Store>();
+    if (!_ownerCaptured) {
+      _ownerId = _repo?.session?.uid ?? '';
+      _ownerCaptured = true;
+    }
     final chrome = context.read<ChromeController>();
     if (!identical(chrome, _chrome)) {
       _chrome?.removeListener(_handleChromeCommand);
@@ -82,7 +90,7 @@ class _FeedPageState extends State<FeedPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _saveTimer?.cancel();
-    _saveAnchor();
+    _saveAnchor(urgent: true);
     _chrome?.removeListener(_handleChromeCommand);
     _pager.dispose();
     for (final controller in _controllers.values) {
@@ -100,7 +108,7 @@ class _FeedPageState extends State<FeedPage>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       _saveTimer?.cancel();
-      _saveAnchor();
+      _saveAnchor(urgent: true);
     }
   }
 
@@ -164,26 +172,49 @@ class _FeedPageState extends State<FeedPage>
   }
 
   /// 下滑渐进收起顶栏与底栏，上滑或到顶重新露出。
-  /// 进度直接跟手，松手吸附（见 [_handleScrollRelease]）；惯性滚动阶段
-  /// （dragging=false）不再拖动，交给吸附动画收尾。
-  void _handleScroll(double delta, bool atTop, bool dragging) {
-    _scheduleSave();
+  /// 手指拖动阶段 1:1 跟手，松手按方向与手速吸附（见 [_handleScrollRelease]），
+  /// 惯性滚动阶段也能响应快速上滑回看或下滑浏览。
+  void _handleScroll(String tabKey, double delta, bool atTop, bool dragging) {
     final chrome = _chrome;
     // 冷启动恢复位置也是一次 jumpTo，别把它当成用户下滑，否则顶栏和底栏
-    // 一进 App 就藏起来。
-    if (chrome == null || _restoring) return;
+    // 一进 App 就藏起来；非当前栏目 / 非当前 Tab 的残留惯性也不要驱动外壳显隐。
+    if (chrome == null ||
+        _restoring ||
+        tabKey != _activeTabKey ||
+        !TickerMode.valuesOf(context).enabled) {
+      return;
+    }
     if (atTop) {
       chrome.showChrome();
       return;
     }
     if (delta == 0) return;
-    if (dragging) chrome.dragReveal(delta);
+    if (dragging) {
+      chrome.dragReveal(delta);
+    } else {
+      chrome.flingReveal(delta);
+    }
   }
 
-  void _handleScrollRelease() {
+  void _handleScrollRelease(String tabKey) {
     final chrome = _chrome;
-    if (chrome == null || _restoring) return;
+    if (chrome == null ||
+        _restoring ||
+        tabKey != _activeTabKey ||
+        !TickerMode.valuesOf(context).enabled) {
+      return;
+    }
     chrome.releaseReveal();
+  }
+
+  /// 只在滚动真正停下后调度锚点保存，避免滚动期间每帧（120Hz）重建 Timer。
+  void _handleScrollEnd(String tabKey) {
+    if (_restoring ||
+        tabKey != _activeTabKey ||
+        !TickerMode.valuesOf(context).enabled) {
+      return;
+    }
+    _scheduleSave();
   }
 
   Future<void> _openSidebar() async {
@@ -408,7 +439,9 @@ class _FeedPageState extends State<FeedPage>
     });
   }
 
-  String _owner() => _repo?.session?.uid ?? '';
+  String _owner() => _ownerId;
+
+  bool get _isOwnerCurrent => (_repo?.session?.uid ?? '') == _ownerId;
 
   void _scheduleSave() {
     _saveTimer?.cancel();
@@ -418,10 +451,12 @@ class _FeedPageState extends State<FeedPage>
   static const _snapshotMaxItems = 60;
   static const _snapshotLeadItems = 15;
 
-  void _saveAnchor() => _saveTab(_activeTabKey);
+  void _saveAnchor({bool urgent = false}) =>
+      _saveTab(_activeTabKey, urgent: urgent);
 
   /// 记下某个栏目此刻的锚点，并把当前列表 / 游标一起存成续看快照。
-  void _saveTab(String key) {
+  void _saveTab(String key, {bool urgent = false}) {
+    if (!_isOwnerCurrent) return;
     final settings = _settings;
     final store = _store;
     final scroll = _scrolls[key];
@@ -455,7 +490,7 @@ class _FeedPageState extends State<FeedPage>
     final signature =
         '${_owner()}:$from:$to:${items.length}:${slice.first.id}:${slice.last.id}:'
         '${controller.cursor}:${controller.page}:${controller.atEnd}';
-    if (_snapshotSignatures[key] == signature) return;
+    if (!urgent && _snapshotSignatures[key] == signature) return;
     _snapshotSignatures[key] = signature;
     store.saveFeedSnapshot(
       _owner(),
@@ -469,6 +504,7 @@ class _FeedPageState extends State<FeedPage>
         page: controller.page,
         atEnd: controller.atEnd,
       ),
+      urgent: urgent,
     );
   }
 
@@ -600,8 +636,10 @@ class _FeedPageState extends State<FeedPage>
       key: ValueKey('feed-${tab.key}'),
       controller: _controllerFor(tab),
       scrollController: _scrollFor(tab.key),
-      onScroll: _handleScroll,
-      onScrollRelease: _handleScrollRelease,
+      onScroll: (delta, atTop, dragging) =>
+          _handleScroll(tab.key, delta, atTop, dragging),
+      onScrollRelease: () => _handleScrollRelease(tab.key),
+      onScrollEnd: () => _handleScrollEnd(tab.key),
       dockInset: true,
       padding: EdgeInsets.fromLTRB(
         16,

@@ -237,6 +237,7 @@ class StatusList extends StatefulWidget {
     this.scrollController,
     this.onScroll,
     this.onScrollRelease,
+    this.onScrollEnd,
     this.leading = const [],
     this.headerSliver,
     this.header,
@@ -268,6 +269,9 @@ class StatusList extends StatefulWidget {
 
   /// 手指拖动结束（松手或开始惯性滚动）时回调，用于底栏吸附。
   final VoidCallback? onScrollRelease;
+
+  /// 滚动完全停止（含惯性结束）时回调，用于节流保存续看锚点，避免滚动期间高频重建定时器。
+  final VoidCallback? onScrollEnd;
   final List<Widget> leading;
 
   /// 钉在列表顶部的 sliver（个人页的折叠头）。给了它就用 CustomScrollView，
@@ -355,6 +359,8 @@ class _StatusListState extends State<StatusList> {
 
   bool _onScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
+    // 内容不足一屏（可滚动余量过小）时不隐藏顶栏与底栏。
+    final shortList = notification.metrics.maxScrollExtent <= 120;
     if (notification is ScrollStartNotification) {
       if (notification.dragDetails != null) _dragging = true;
     } else if (notification is ScrollUpdateNotification) {
@@ -368,15 +374,23 @@ class _StatusListState extends State<StatusList> {
       final delta = pixels - _lastPixels;
       _lastPixels = pixels;
       final dragging = notification.dragDetails != null;
-      if (delta.abs() > 0.5) {
-        widget.onScroll?.call(delta, pixels <= 8, dragging);
+      if (shortList) {
+        widget.onScroll?.call(0, true, false);
+      } else if (delta.abs() > 0.5) {
+        // 顶部 24dp 内视为仍在顶栏安全区，自动保持露出，兼顾防露空与起步跟手。
+        widget.onScroll?.call(delta, pixels <= 24, dragging);
       }
     } else if (notification is ScrollEndNotification) {
       if (_dragging) {
         _dragging = false;
         widget.onScrollRelease?.call();
       }
-      widget.onScroll?.call(0, notification.metrics.pixels <= 8, false);
+      widget.onScroll?.call(
+        0,
+        shortList || notification.metrics.pixels <= 24,
+        false,
+      );
+      widget.onScrollEnd?.call();
     }
     final controller = widget.controller;
     if (notification.metrics.extentAfter < 600 &&

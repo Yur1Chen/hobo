@@ -306,22 +306,26 @@ class StatusCard extends StatelessWidget {
 
     Widget surface;
     if (!useFrameless) {
-      // 圆角外卡 + 贴边灰带：去掉多余按压缩放和按压底色闪烁，ClipRRect 裁切外圆角让灰带精准贴边。
+      // 圆角外卡 + 贴边灰带：仅含转发灰带的卡片需要 ClipRRect 裁切灰带外圆角；
+      // 普通微博外层 ShapeDecoration 自带圆角，省掉每帧多余的抗锯齿裁剪 pass。
       final borderSide = selected
           ? BorderSide(color: scheme.primary.withValues(alpha: 0.55), width: 1.5)
           : null;
-      surface = ClipRRect(
-        borderRadius: BorderRadius.circular(hoboCardRadius),
-        child: DecoratedBox(
-          decoration: ShapeDecoration(
-            color: cardFill,
-            shape: borderSide == null
-                ? AppShape.all(hoboCardRadius)
-                : AppShape.all(hoboCardRadius).copyWith(side: borderSide),
-          ),
-          child: content,
+      final decorated = DecoratedBox(
+        decoration: ShapeDecoration(
+          color: cardFill,
+          shape: borderSide == null
+              ? AppShape.all(hoboCardRadius)
+              : AppShape.all(hoboCardRadius).copyWith(side: borderSide),
         ),
+        child: content,
       );
+      surface = hasRetweet
+          ? ClipRSuperellipse(
+              borderRadius: BorderRadius.circular(hoboCardRadius),
+              child: decorated,
+            )
+          : decorated;
     } else {
       surface = ColoredBox(color: cardFill, child: content);
       if (selected) {
@@ -1045,7 +1049,7 @@ class _SinglePic extends StatelessWidget {
       width: width,
       maxCacheWidth: isTallLong ? 480 : 1080,
       fit: BoxFit.cover,
-      filterQuality: FilterQuality.medium,
+      filterQuality: FilterQuality.low,
       placeholderColor: context.colorScheme.surfaceContainerHighest,
     );
     if (hero) {

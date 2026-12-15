@@ -171,6 +171,11 @@ class _RenderLiquidGlassFade extends RenderProxyBox {
       _layer.layer = null;
       return;
     }
+    if (alpha == 255) {
+      _layer.layer = null;
+      super.paint(context, offset);
+      return;
+    }
     final layer = _layer.layer ??= _LiquidGlassFadeLayer();
     layer
       ..alpha = alpha
@@ -631,16 +636,31 @@ class _LiquidGlassHostLayer extends ContainerLayer {
     final captured = !hazed && hold != null && pane.program != null
         ? math.min(blur, pane.holdFrost ?? blur)
         : blur;
-    final divisor = math.max(
-      math.min(
-        _maxDivisor,
-        math.max(
-          1,
-          (captured * stretch * devicePixelRatio / _captureFrost).floor(),
+    // Standard 档在高分屏（如 2K/3.5x-4x DPR）上将背景采集密度封顶在 2.0x，
+    // 并将单边上限收紧至 1024，大幅降低每帧 picture.toImageSync 的带宽与光栅耗时。
+    // 密度下限不能突破 _captureFrost：否则小 blur / 过渡态会把 frost 压到 2 texel 以下，
+    // 暗色玻璃下文字会重新出现块状伪影。
+    final maxSide = quality == LiquidGlassQuality.standard
+        ? 1024.0
+        : _maxCaptureSide;
+    final frostFloor = captured * stretch * devicePixelRatio / _captureFrost;
+    final densityDivisor =
+        quality == LiquidGlassQuality.standard && devicePixelRatio > 2.0
+        ? math.min(devicePixelRatio / 2.0, math.max(1.0, frostFloor))
+        : 1.0;
+    final desired = math.max(
+      densityDivisor,
+      math.max(
+        math.min(
+          _maxDivisor.toDouble(),
+          math.max(1.0, frostFloor.floorToDouble()),
         ),
+        (longest / maxSide).ceilToDouble(),
       ),
-      (longest / _maxCaptureSide).ceil(),
     );
+    final divisor = captured * stretch > 0
+        ? math.min(desired, math.max(1.0, frostFloor))
+        : desired;
     final scale = devicePixelRatio / divisor;
     final frost = captured * stretch * scale;
     final softness = divisor > 1 ? _captureSoftness : 0.0;

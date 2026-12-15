@@ -7,6 +7,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:path/path.dart' as p;
 
@@ -58,6 +59,15 @@ class Store {
   /// 按文件名串行化的异步落盘队列：写入立即更新内存，实际磁盘 I/O 不阻塞 UI 线程。
   final Map<String, Future<void>> _writeQueues = {};
 
+  /// 每个文件的最新写入版本：被后续写入取代的异步编码 / 排队落盘直接丢弃。
+  final Map<String, int> _writeVersions = {};
+
+  int _nextWriteVersion(String name) {
+    final version = (_writeVersions[name] ?? 0) + 1;
+    _writeVersions[name] = version;
+    return version;
+  }
+
   File _file(String name) => File(p.join(_dir.path, name));
 
   Object? _readJson(String name) {
@@ -92,6 +102,7 @@ class Store {
 
   void _write(String name, Object value) {
     _cache[name] = value;
+    final version = _nextWriteVersion(name);
     final String encoded;
     try {
       encoded = jsonEncode(value);
@@ -101,8 +112,45 @@ class Store {
     final file = _file(name);
     final tmp = File('${file.path}.tmp');
     _enqueueDiskOp(name, () async {
+      if (_writeVersions[name] != version) return;
       if (!await _dir.exists()) return;
       await tmp.writeAsString(encoded, flush: false);
+      if (_writeVersions[name] != version) return;
+      if (await file.exists()) await file.delete();
+      await tmp.rename(file.path);
+    });
+  }
+
+  /// 大体积快照（如 60 条信息流续看缓存）把 JSON 序列化移到后台 Isolate，
+  /// 避免停滚瞬间在 UI 线程造成十几毫秒的掉帧卡顿。
+  /// 编码不占用磁盘队列：若编码期间有更新的写入（如退后台 urgent），旧结果直接丢弃。
+  void _writeAsyncEncode(String name, Object value) {
+    _cache[name] = value;
+    final version = _nextWriteVersion(name);
+    final file = _file(name);
+    final tmp = File('${file.path}.tmp');
+    unawaited(_encodeAndWrite(name, version, value, file, tmp));
+  }
+
+  Future<void> _encodeAndWrite(
+    String name,
+    int version,
+    Object value,
+    File file,
+    File tmp,
+  ) async {
+    final String encoded;
+    try {
+      encoded = await Isolate.run(() => jsonEncode(value));
+    } on Object {
+      return;
+    }
+    if (_writeVersions[name] != version) return;
+    _enqueueDiskOp(name, () async {
+      if (_writeVersions[name] != version) return;
+      if (!await _dir.exists()) return;
+      await tmp.writeAsString(encoded, flush: false);
+      if (_writeVersions[name] != version) return;
       if (await file.exists()) await file.delete();
       await tmp.rename(file.path);
     });
@@ -722,7 +770,13 @@ class Store {
   }
 
   /// 写一格快照：保留其它账号 / 栏目的，只覆盖这一格。
-  void saveFeedSnapshot(String owner, String key, FeedSnapshot snapshot) {
+  /// [urgent] 为 true（如退后台）或条目较少（<= 10）时同步编码，避免新起 Isolate 竞态。
+  void saveFeedSnapshot(
+    String owner,
+    String key,
+    FeedSnapshot snapshot, {
+    bool urgent = false,
+  }) {
     final root = Map<String, dynamic>.from(_readObject(_feedSnapshotsFile));
     final ownerKey = _snapshotOwner(owner);
     final byOwner = Map<String, dynamic>.from(
@@ -739,14 +793,20 @@ class Store {
       'items': [for (final status in snapshot.items) status.toJson()],
     };
     root[ownerKey] = byOwner;
-    _write(_feedSnapshotsFile, root);
+    if (urgent || snapshot.items.length <= 10) {
+      _write(_feedSnapshotsFile, root);
+    } else {
+      _writeAsyncEncode(_feedSnapshotsFile, root);
+    }
   }
 
   /// 退出登录 / 清账号时把续看快照一起清掉。
   void clearFeedSnapshots() {
     _cache[_feedSnapshotsFile] = <String, dynamic>{};
+    final version = _nextWriteVersion(_feedSnapshotsFile);
     final file = _file(_feedSnapshotsFile);
     _enqueueDiskOp(_feedSnapshotsFile, () async {
+      if (_writeVersions[_feedSnapshotsFile] != version) return;
       if (await file.exists()) await file.delete();
     });
   }

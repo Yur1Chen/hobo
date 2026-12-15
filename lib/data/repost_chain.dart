@@ -5,6 +5,8 @@
 /// `parseWeiboHtml` 产出的 `List<WeiboSegment>` 拆链，完整保留可点击链接与内联表情。
 library;
 
+import 'dart:collection';
+
 import 'html_text.dart';
 import 'models.dart';
 
@@ -107,9 +109,23 @@ class ParsedRepostChain {
 
 final _leadingColon = RegExp(r'^\s*[:：]\s*');
 
-/// 将微博正文 HTML 直接拆解为 [ParsedRepostChain]。
+const _repostChainCacheCapacity = 256;
+final LinkedHashMap<String, ParsedRepostChain> _repostChainCache =
+    LinkedHashMap<String, ParsedRepostChain>();
+
+/// 将微博正文 HTML 直接拆解为 [ParsedRepostChain]（带 LRU 缓存，避免列表滚动反复拆链）。
 ParsedRepostChain parseRepostChain(String html) {
-  return splitRepostChain(parseWeiboHtml(html));
+  final cached = _repostChainCache.remove(html);
+  if (cached != null) {
+    _repostChainCache[html] = cached;
+    return cached;
+  }
+  final parsed = splitRepostChain(parseWeiboHtml(html));
+  _repostChainCache[html] = parsed;
+  if (_repostChainCache.length > _repostChainCacheCapacity) {
+    _repostChainCache.remove(_repostChainCache.keys.first);
+  }
+  return parsed;
 }
 
 /// 将 `parseWeiboHtml` 产出的片段列表按 `//@昵称:` 边界拆分为多层节点。

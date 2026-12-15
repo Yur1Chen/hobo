@@ -171,12 +171,16 @@ class HoboBlurBar extends StatelessWidget {
     if (!context.select<Settings, bool>((settings) => settings.blurEffects)) {
       return ColoredBox(color: tint, child: child);
     }
-    // sigma 12 在高分屏上仍有柔和毛玻璃感，同时显著降低逐帧回读模糊开销；
-    // 外层隔离 RepaintBoundary，减少顶栏与滚动列表之间的重绘扩散。
+    // sigma 10 + TileMode.clamp 在 2K 高分屏上保持细腻毛玻璃质感的同时，
+    // 减少 Impeller 模糊采样核半径与边缘冗余回读；外层隔离 RepaintBoundary。
     return RepaintBoundary(
       child: ClipRect(
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+          filter: ImageFilter.blur(
+            sigmaX: 10,
+            sigmaY: 10,
+            tileMode: TileMode.clamp,
+          ),
           child: ColoredBox(
             color: tint.withValues(
               alpha: scheme.brightness == Brightness.dark ? 0.72 : 0.76,
