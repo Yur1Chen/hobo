@@ -83,7 +83,7 @@ void main() {
     expect(_quoteText(tester).maxLines, 6);
   });
 
-  testWidgets('截断预览即使不溢出也显示行内查看全文，点击跳转且不展示原生全文链接', (tester) async {
+  testWidgets('截断预览即使不溢出也显示底部查看全文，点击跳转且不展示原生全文链接', (tester) async {
     var opened = false;
     await tester.pumpWidget(
       _host(
@@ -99,10 +99,17 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.textContaining('查看全文', findRichText: true), findsOneWidget);
-    expect(_quoteText(tester).html, '短预览');
-    expect(_quoteText(tester).maxLines, 400);
-    await tester.tapOnText(find.textRange.ofSubstring('查看全文'));
+    expect(
+      find.descendant(
+        of: find.byType(WeiboText),
+        matching: find.textContaining('查看全文', findRichText: true),
+      ),
+      findsNothing,
+    );
+    expect(find.text('查看全文'), findsOneWidget);
+    expect(_quoteText(tester).html, '短预览…');
+    expect(_quoteText(tester).maxLines, 6);
+    await tester.tap(find.text('查看全文'));
     await tester.pumpAndSettle();
     expect(opened, isTrue);
   });
@@ -121,7 +128,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('展开全文'), findsNothing);
     expect(find.text('查看全文'), findsNothing);
-    expect(find.textContaining('查看全文', findRichText: true), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(WeiboText),
+        matching: find.textContaining('查看全文', findRichText: true),
+      ),
+      findsNothing,
+    );
   });
 
   testWidgets('截断预览点击查看全文只跳转，不在列表态回源全文', (tester) async {
@@ -146,8 +159,15 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('查看全文', findRichText: true), findsOneWidget);
-    await tester.tapOnText(find.textRange.ofSubstring('查看全文'));
+    expect(
+      find.descendant(
+        of: find.byType(WeiboText),
+        matching: find.textContaining('查看全文', findRichText: true),
+      ),
+      findsNothing,
+    );
+    expect(find.text('查看全文'), findsOneWidget);
+    await tester.tap(find.text('查看全文'));
     await tester.pumpAndSettle();
 
     expect(loadedId, isEmpty);
@@ -168,7 +188,13 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('查看全文'), findsNothing);
-    expect(find.textContaining('查看全文', findRichText: true), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(WeiboText),
+        matching: find.textContaining('查看全文', findRichText: true),
+      ),
+      findsNothing,
+    );
   });
 
   testWidgets('引用块快照模式不显示入口也不请求全文', (tester) async {
@@ -195,7 +221,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(requested, isFalse);
     expect(find.text('查看全文'), findsNothing);
-    expect(find.textContaining('查看全文', findRichText: true), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(WeiboText),
+        matching: find.textContaining('查看全文', findRichText: true),
+      ),
+      findsNothing,
+    );
     expect(find.text('展开全文'), findsNothing);
   });
 

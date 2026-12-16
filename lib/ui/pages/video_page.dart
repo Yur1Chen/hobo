@@ -13,7 +13,6 @@ import '../../data/models.dart';
 import '../../data/network_info.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
-import '../routes.dart';
 import '../widgets/common.dart';
 import '../widgets/glyphs.dart';
 import '../widgets/video_seek_bar.dart';
@@ -31,7 +30,7 @@ String formatPlaybackRate(double rate) {
 
 /// 判断地址是否像是可直接交给原生播放器解码的视频流。
 /// 微博视频页（`video.weibo.com/show?fid=...`）和第三方视频网页返回 false，
-/// 由播放页引导到内置网页打开。
+/// 播放页只提示无法播放，不再引导到内置网页。
 bool isDirectVideoMediaUrl(String url) {
   final trimmed = url.trim();
   if (trimmed.isEmpty) return false;
@@ -142,7 +141,7 @@ List<VideoPlaybackAttempt> buildVideoPlaybackAttempts(
 }
 
 /// 视频播放。微博 CDN 只认带 Referer 的请求，所以给播放器带上请求头；
-/// 如果拿到的不是直链（视频页 / 第三方站点），退回内置浏览器。
+/// 如果拿到的不是直链（视频页 / 第三方站点），播放页提示无法播放。
 ///
 /// [videos] 是整条微博的视频序列：多视频微博（`mix_media_info` / 多视频）点任意一格
 /// 进来都在这里，可以按序号切、播完自动接下一段。
@@ -875,16 +874,6 @@ class _VideoPageState extends State<VideoPage> {
                     color: Color(0xFFFFFFFF),
                   ),
           ),
-          IconButton(
-            onPressed: () =>
-                openWeb(context, _url, title: _video.title),
-            tooltip: '用网页打开',
-            icon: const GlyphIcon(
-              HoboGlyphs.link,
-              size: 20,
-              color: Color(0xFFFFFFFF),
-            ),
-          ),
         ],
       ),
     );
@@ -901,23 +890,12 @@ class _VideoPageState extends State<VideoPage> {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                _error ?? '视频加载失败',
-                textAlign: TextAlign.center,
-                style: AppTextStyle.footnote.of(context).copyWith(
-                  color: const Color(0xFFFFFFFF),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextButton(
-                onPressed: () =>
-                    openWeb(context, _url, title: _video.title),
-                child: const Text('用网页打开'),
-              ),
-            ],
+          child: Text(
+            _error ?? '视频加载失败',
+            textAlign: TextAlign.center,
+            style: AppTextStyle.footnote.of(context).copyWith(
+              color: const Color(0xFFFFFFFF),
+            ),
           ),
         ),
       );

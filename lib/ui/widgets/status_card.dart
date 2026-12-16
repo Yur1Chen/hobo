@@ -130,7 +130,7 @@ class StatusCard extends StatelessWidget {
   final ValueChanged<User>? onUser;
   final void Function(List<Pic> pics, int index)? onImage;
 
-  /// 长按缩略图：看原图 / 存到相册 / 复制链接。
+  /// 长按缩略图：看原图 / 存到相册。
   final void Function(List<Pic> pics, int index)? onLongPressImage;
 
   /// 点缩略图打开播放器：第一个参数是这条微博的全部视频，第二个是当前序号。
@@ -222,6 +222,7 @@ class StatusCard extends StatelessWidget {
           child: _PreviewWeiboText(
             html: status.textHtml,
             previewTruncated: previewTruncated,
+            appendEllipsis: previewTruncated,
             detail: detail,
             collapsedLines: 8,
             showFullTextAction: !snapshot && onOpen != null,
@@ -692,9 +693,9 @@ class _TextLinkAction extends StatelessWidget {
 }
 
 /// 列表/详情通用的微博正文预览：
-/// - 接口截断预览：剥离接口原生「全文」链接，完整展示约 140 字预览并在末尾追加行内
-///   `… 查看全文`（点击跳详情页）；快照/无跳转回调时退回折叠预览，不显示入口。
-/// - 非接口截断但布局溢出：保留折叠行数，溢出时在下方显示「查看全文」兜底入口。
+/// - 接口截断预览：剥离接口原生「全文/展开」链接，按 [collapsedLines] 折叠，并在下方
+///   显示统一的「查看全文」入口（点击跳详情页）；快照/无跳转回调时不显示入口。
+/// - 非接口截断但布局溢出：同样在下方显示「查看全文」兜底入口。
 /// - 详情态：剥离原生链接后完整展示（最多 400 行），不显示入口。
 class _PreviewWeiboText extends StatefulWidget {
   const _PreviewWeiboText({
@@ -710,6 +711,7 @@ class _PreviewWeiboText extends StatefulWidget {
     this.onLink,
     this.onLinkSegment,
     this.pillViewImageLinks = false,
+    this.appendEllipsis = false,
     this.textKey,
     this.onOverflowChanged,
   });
@@ -726,6 +728,9 @@ class _PreviewWeiboText extends StatefulWidget {
   final ValueChanged<String>? onLink;
   final void Function(String url, String text)? onLinkSegment;
   final bool pillViewImageLinks;
+
+  /// 预览被接口截断时，是否在可见正文末尾补 `…`（由外层决定落点，转发链只在最后一个内容节点补）。
+  final bool appendEllipsis;
   final Key? textKey;
   final ValueChanged<bool>? onOverflowChanged;
 
@@ -735,6 +740,10 @@ class _PreviewWeiboText extends StatefulWidget {
 
 class _PreviewWeiboTextState extends State<_PreviewWeiboText> {
   bool _overflow = false;
+  String? _cleanHtmlSource;
+  String? _cleanHtmlValue;
+  List<WeiboSegment>? _ellipsisSource;
+  List<WeiboSegment>? _ellipsisValue;
 
   @override
   void didUpdateWidget(covariant _PreviewWeiboText oldWidget) {
@@ -756,16 +765,45 @@ class _PreviewWeiboTextState extends State<_PreviewWeiboText> {
     setState(() => _overflow = overflow);
   }
 
+  String _cleanHtml(String html) {
+    if (!widget.previewTruncated) return html;
+    if (_cleanHtmlSource == html && _cleanHtmlValue != null) {
+      return _cleanHtmlValue!;
+    }
+    final cleaned = stripFullTextHint(html);
+    _cleanHtmlSource = html;
+    _cleanHtmlValue = cleaned;
+    return cleaned;
+  }
+
+  List<WeiboSegment> _segmentsWithEllipsis(List<WeiboSegment> segments) {
+    if (segments.isEmpty) return segments;
+    if (identical(_ellipsisSource, segments) && _ellipsisValue != null) {
+      return _ellipsisValue!;
+    }
+    final out = List<WeiboSegment>.unmodifiable([
+      ...segments,
+      const WeiboTextSegment('…'),
+    ]);
+    _ellipsisSource = segments;
+    _ellipsisValue = out;
+    return out;
+  }
+
   Widget _buildText({
     required int maxLines,
-    WeiboTrailingAction? trailingAction,
+    bool appendEllipsis = false,
     ValueChanged<bool>? onOverflowChanged,
   }) {
     final segments = widget.segments;
     if (segments != null) {
+      if (segments.isEmpty) return const SizedBox.shrink();
+      final effectiveSegments = appendEllipsis
+          ? _segmentsWithEllipsis(segments)
+          : segments;
       return WeiboText.segments(
         key: widget.textKey,
-        segments: segments,
+        segments: effectiveSegments,
         style: widget.style,
         maxLines: maxLines,
         linkColor: widget.linkColor,
@@ -773,14 +811,16 @@ class _PreviewWeiboTextState extends State<_PreviewWeiboText> {
         onLink: widget.onLink,
         onLinkSegment: widget.onLinkSegment,
         onOverflowChanged: onOverflowChanged,
-        trailingAction: trailingAction,
       );
     }
+    final html = _cleanHtml(widget.html);
+    if (!hasVisibleWeiboHtml(html)) return const SizedBox.shrink();
+    // 接口截断的预览统一补一个省略号：内容没超出行数时它显示在末尾；
+    // 超出时由 maxLines 的 overflow ellipsis 接管，两者不会重复。
+    final effectiveHtml = appendEllipsis ? '$html…' : html;
     return WeiboText(
       key: widget.textKey,
-      html: widget.previewTruncated
-          ? stripFullTextHint(widget.html)
-          : widget.html,
+      html: effectiveHtml,
       style: widget.style,
       maxLines: maxLines,
       linkColor: widget.linkColor,
@@ -788,7 +828,6 @@ class _PreviewWeiboTextState extends State<_PreviewWeiboText> {
       onLink: widget.onLink,
       onLinkSegment: widget.onLinkSegment,
       onOverflowChanged: onOverflowChanged,
-      trailingAction: trailingAction,
     );
   }
 
@@ -799,19 +838,20 @@ class _PreviewWeiboTextState extends State<_PreviewWeiboText> {
         widget.showFullTextAction &&
         widget.onShowFullText != null;
     if (widget.detail) {
-      return _buildText(maxLines: 400);
+      return _buildText(maxLines: 400, appendEllipsis: widget.appendEllipsis);
     }
     if (widget.previewTruncated) {
-      if (!showAction) {
-        return _buildText(maxLines: widget.collapsedLines);
-      }
-      return _buildText(
-        maxLines: 400,
-        trailingAction: WeiboTrailingAction(
-          leading: '… ',
-          label: '查看全文',
-          onTap: widget.onShowFullText!,
-        ),
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildText(
+            maxLines: widget.collapsedLines,
+            appendEllipsis: widget.appendEllipsis,
+          ),
+          if (showAction)
+            _TextLinkAction(label: '查看全文', onTap: widget.onShowFullText!),
+        ],
       );
     }
     final detectOverflow = showAction || widget.onOverflowChanged != null;
@@ -881,6 +921,7 @@ class _RetweetChainSectionState extends State<_RetweetChainSection> {
     final bodyLinkColor = scheme.primary.withValues(alpha: 0.82);
     final chain = widget.chain;
     final hasHops = chain.hops.isNotEmpty;
+    final hasEffectiveHops = chain.effectiveHops.isNotEmpty;
     final actionAllowed =
         !widget.detail && !widget.snapshot && widget.onShowFullText != null;
 
@@ -917,6 +958,10 @@ class _RetweetChainSectionState extends State<_RetweetChainSection> {
             html: '',
             segments: chain.lead.segments,
             previewTruncated: widget.previewTruncated,
+            appendEllipsis:
+                widget.previewTruncated &&
+                widget.showLead &&
+                !hasEffectiveHops,
             detail: widget.detail,
             collapsedLines: 8,
             showFullTextAction: leadOwnsPreviewAction || leadOwnsOverflowAction,
@@ -952,6 +997,9 @@ class _RetweetChainSectionState extends State<_RetweetChainSection> {
           initiallyExpanded: widget.detail,
           detail: widget.detail,
           previewTruncated: widget.previewTruncated,
+          appendEllipsis:
+              widget.previewTruncated &&
+              (hasEffectiveHops || !widget.showLead),
           onOverflowChanged: detectHopOverflow
               ? (overflow) {
                   if (!mounted || _hopOverflow == overflow) return;
@@ -963,7 +1011,7 @@ class _RetweetChainSectionState extends State<_RetweetChainSection> {
         ),
       );
     } else if (showSectionAction && !widget.showLead) {
-      children.add(const SizedBox(height: 10));
+      children.add(const SizedBox(height: 8));
     }
     if (showSectionAction) {
       if (children.isNotEmpty) children.add(const SizedBox(height: 2));
@@ -990,6 +1038,7 @@ class _RepostChainBlock extends StatefulWidget {
     this.initiallyExpanded = false,
     this.detail = false,
     this.previewTruncated = false,
+    this.appendEllipsis = false,
     this.onOverflowChanged,
     this.onLink,
     this.onLinkSegment,
@@ -999,6 +1048,7 @@ class _RepostChainBlock extends StatefulWidget {
   final bool initiallyExpanded;
   final bool detail;
   final bool previewTruncated;
+  final bool appendEllipsis;
   final ValueChanged<bool>? onOverflowChanged;
   final ValueChanged<String>? onLink;
   final void Function(String url, String text)? onLinkSegment;
@@ -1049,7 +1099,9 @@ class _RepostChainBlockState extends State<_RepostChainBlock> {
     if (chain.effectiveHops.isEmpty) {
       if (chain.noiseHops.isEmpty) return const SizedBox.shrink();
       return Text(
-        '经 ${chain.noiseHops.length} 人转发',
+        widget.appendEllipsis
+            ? '经 ${chain.noiseHops.length} 人转发…'
+            : '经 ${chain.noiseHops.length} 人转发',
         style: AppTextStyle.caption1.of(context).copyWith(
           fontSize: 12,
           color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
@@ -1101,6 +1153,8 @@ class _RepostChainBlockState extends State<_RepostChainBlock> {
               hop: visibleHops[i],
               detail: widget.detail,
               enableOverflowCheck: enableOverflowCheck,
+              appendEllipsis:
+                  widget.appendEllipsis && i == visibleHops.length - 1,
               onOverflowChanged: (overflow) {
                 if (!mounted) return;
                 final changed = overflow
@@ -1169,6 +1223,7 @@ class _RepostHopTile extends StatefulWidget {
     required this.hop,
     this.detail = false,
     this.enableOverflowCheck = false,
+    this.appendEllipsis = false,
     this.onOverflowChanged,
     this.onLink,
     this.onLinkSegment,
@@ -1177,6 +1232,7 @@ class _RepostHopTile extends StatefulWidget {
   final RepostHop hop;
   final bool detail;
   final bool enableOverflowCheck;
+  final bool appendEllipsis;
   final ValueChanged<bool>? onOverflowChanged;
   final ValueChanged<String>? onLink;
   final void Function(String url, String text)? onLinkSegment;
@@ -1187,11 +1243,27 @@ class _RepostHopTile extends StatefulWidget {
 
 class _RepostHopTileState extends State<_RepostHopTile> {
   TapGestureRecognizer? _authorRecognizer;
+  List<WeiboSegment>? _ellipsisSource;
+  List<WeiboSegment>? _ellipsisValue;
 
   @override
   void dispose() {
     _authorRecognizer?.dispose();
     super.dispose();
+  }
+
+  List<WeiboSegment> _segmentsForDisplay(List<WeiboSegment> segments) {
+    if (!widget.appendEllipsis || segments.isEmpty) return segments;
+    if (identical(_ellipsisSource, segments) && _ellipsisValue != null) {
+      return _ellipsisValue!;
+    }
+    final out = List<WeiboSegment>.unmodifiable([
+      ...segments,
+      const WeiboTextSegment('…'),
+    ]);
+    _ellipsisSource = segments;
+    _ellipsisValue = out;
+    return out;
   }
 
   @override
@@ -1228,7 +1300,7 @@ class _RepostHopTileState extends State<_RepostHopTile> {
     }
 
     return WeiboText.segments(
-      segments: hop.segments,
+      segments: _segmentsForDisplay(hop.segments),
       prefixSpans: prefixSpans,
       style: context.tuneText(
         AppTextStyle.body,
@@ -2386,10 +2458,12 @@ class _RetweetBlockState extends State<RetweetBlock> {
     final stats = _statsLine(status);
     final bandFill = _retweetBandFill(scheme, behind: widget.behind);
     final toggle = _buildTextToggle(context, scheme);
+    final previewTruncated = isTruncatedWeiboHtml(_displayHtml);
     final textContent = _PreviewWeiboText(
       textKey: ValueKey(widget.status.id),
       html: _displayHtml,
-      previewTruncated: isTruncatedWeiboHtml(_displayHtml),
+      previewTruncated: previewTruncated,
+      appendEllipsis: previewTruncated,
       detail: widget.detail,
       collapsedLines: widget.promoted ? 8 : 6,
       showFullTextAction: widget.showFullTextAction && widget.onOpen != null,
@@ -2437,7 +2511,7 @@ class _RetweetBlockState extends State<RetweetBlock> {
               if (authorName.isNotEmpty)
                 Row(
                   children: [
-                    Flexible(
+                    Expanded(
                       child: GestureDetector(
                         onTap: status.user == null
                             ? null
@@ -2457,7 +2531,7 @@ class _RetweetBlockState extends State<RetweetBlock> {
                       ),
                     ),
                     if (status.isEdited) ...[
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 8),
                       _EditedTag(onTap: widget.onEditHistory, compact: true),
                     ],
                   ],

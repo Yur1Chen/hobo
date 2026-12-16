@@ -1,9 +1,13 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+import '../../data/comment_content.dart';
 import '../../data/font_scale.dart';
+import '../../data/html_text.dart';
 import '../../data/models.dart';
+import '../../data/repost_chain.dart';
 import '../../data/settings.dart';
 import '../font_tuning.dart';
 import '../theme.dart';
@@ -276,43 +280,66 @@ class CommentTile extends StatelessWidget {
 
   Widget _content(BuildContext context, {required TextStyle bodyStyle}) {
     final scheme = context.colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        WeiboText(
-          html: comment.textHtml,
+    final linkColor = scheme.primary.withValues(alpha: 0.84);
+    final parsed = parseCommentContent(comment);
+    final children = <Widget>[];
+    if (parsed.hasLead) {
+      children.add(
+        WeiboText.segments(
+          segments: parsed.leadSegments,
           style: bodyStyle,
-          linkColor: scheme.primary.withValues(alpha: 0.84),
+          linkColor: linkColor,
           onLink: onLink,
           maxLines: 40,
+          pillViewImageLinks: false,
         ),
-        if (comment.pics.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          PicGrid(
-            pics: comment.pics,
-            heroScope: comment.id.isNotEmpty ? 'c:${comment.id}' : null,
-            onOpen: onOpenImage,
-            onLongPress: onLongPressImage,
-            hero: comment.id.isNotEmpty,
-            maxWidthFactor: nested ? 0.6 : 0.78,
+      );
+    }
+    if (parsed.hasPics) {
+      if (children.isNotEmpty) children.add(const SizedBox(height: 8));
+      children.add(
+        PicGrid(
+          pics: comment.pics,
+          heroScope: comment.id.isNotEmpty ? 'c:${comment.id}' : null,
+          onOpen: onOpenImage,
+          onLongPress: onLongPressImage,
+          hero: comment.id.isNotEmpty,
+          maxWidthFactor: nested ? 0.6 : 0.78,
+        ),
+      );
+    }
+    if (parsed.hasQuote) {
+      if (children.isNotEmpty) children.add(const SizedBox(height: 8));
+      children.add(
+        _QuotedCommentBlock(
+          hops: parsed.quotedHops,
+          initiallyExpanded: !parsed.hasLead,
+          bodyStyle: bodyStyle,
+          linkColor: linkColor,
+          onLink: onLink,
+        ),
+      );
+    }
+    if (!nested && comment.reply != null) {
+      if (children.isNotEmpty) children.add(const SizedBox(height: 6));
+      children.add(
+        WeiboText(
+          html: _replyHtml(comment.reply!),
+          maxLines: 3,
+          onLink: onLink,
+          style: context.tuneText(
+            AppTextStyle.footnote,
+            FontCategory.subcomment,
+            fontSize: 12.5,
+            height: 1.44,
+            color: scheme.onSurfaceVariant,
           ),
-        ],
-        if (!nested && comment.reply != null) ...[
-          const SizedBox(height: 6),
-          WeiboText(
-            html: _replyHtml(comment.reply!),
-            maxLines: 3,
-            onLink: onLink,
-            style: context.tuneText(
-              AppTextStyle.footnote,
-              FontCategory.subcomment,
-              fontSize: 12.5,
-              height: 1.44,
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ],
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: children,
     );
   }
 
@@ -435,6 +462,7 @@ class _SubReplyRail extends StatelessWidget {
     final scheme = context.colorScheme;
     final accent = scheme.primary.withValues(alpha: 0.88);
     final shown = replies.take(3).toList();
+    final previews = [for (final reply in shown) commentPreviewContent(reply)];
     final bodyStyle = context.tuneText(
       AppTextStyle.subheadline,
       FontCategory.subcomment,
@@ -450,6 +478,11 @@ class _SubReplyRail extends StatelessWidget {
       height: 1.48,
       color: accent,
     ).copyWith(fontWeight: FontWeight.w500);
+    final tagStyle = bodyStyle.copyWith(
+      fontSize: 11.5,
+      fontWeight: FontWeight.w600,
+      color: scheme.primary.withValues(alpha: 0.78),
+    );
 
     final rail = Container(
       width: double.infinity,
@@ -487,7 +520,7 @@ class _SubReplyRail extends StatelessWidget {
                       style: bodyStyle,
                     ),
                   TextSpan(text: '：', style: bodyStyle),
-                  TextSpan(text: shown[i].plainText, style: bodyStyle),
+                  ..._replyPreviewSpans(previews[i], tagStyle, bodyStyle),
                 ],
               ),
               maxLines: 3,
@@ -514,6 +547,250 @@ class _SubReplyRail extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onOpenReplies,
       child: rail,
+    );
+  }
+
+  List<InlineSpan> _replyPreviewSpans(
+    CommentPreviewContent preview,
+    TextStyle tagStyle,
+    TextStyle bodyStyle,
+  ) {
+    final tags = <String>[
+      if (preview.hasPics) '[图片]',
+      if (preview.hasQuote) '[引用 ${preview.quoteCount}]',
+    ];
+    return [
+      if (tags.isNotEmpty)
+        TextSpan(
+          text: preview.text.isNotEmpty
+              ? '${tags.join(' ')} '
+              : tags.join(' '),
+          style: tagStyle,
+        ),
+      if (preview.text.isNotEmpty)
+        TextSpan(text: preview.text, style: bodyStyle)
+      else if (tags.isEmpty)
+        TextSpan(text: '（无正文）', style: bodyStyle),
+    ];
+  }
+}
+
+/// 评论正文里的 `//@` 引用链：默认折叠成一行摘要，点摘要行展开/收起。
+///
+/// 只由摘要行响应折叠，展开后的引用正文与作者链接不会误触发收起。
+class _QuotedCommentBlock extends StatefulWidget {
+  const _QuotedCommentBlock({
+    required this.hops,
+    required this.initiallyExpanded,
+    required this.bodyStyle,
+    required this.linkColor,
+    required this.onLink,
+  });
+
+  final List<RepostHop> hops;
+  final bool initiallyExpanded;
+  final TextStyle bodyStyle;
+  final Color linkColor;
+  final ValueChanged<String>? onLink;
+
+  @override
+  State<_QuotedCommentBlock> createState() => _QuotedCommentBlockState();
+}
+
+class _QuotedCommentBlockState extends State<_QuotedCommentBlock> {
+  late bool _expanded = widget.initiallyExpanded;
+
+  @override
+  void didUpdateWidget(covariant _QuotedCommentBlock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initiallyExpanded != widget.initiallyExpanded ||
+        !_sameHops(oldWidget.hops, widget.hops)) {
+      _expanded = widget.initiallyExpanded;
+    }
+  }
+
+  bool _sameHops(List<RepostHop> a, List<RepostHop> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].author != b[i].author ||
+          a[i].authorUrl != b[i].authorUrl ||
+          !_sameSegments(a[i].segments, b[i].segments)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool _sameSegments(List<WeiboSegment> a, List<WeiboSegment> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final left = a[i];
+      final right = b[i];
+      if (left is WeiboTextSegment && right is WeiboTextSegment) {
+        if (left.text != right.text) return false;
+      } else if (left is WeiboLinkSegment && right is WeiboLinkSegment) {
+        if (left.text != right.text || left.url != right.url) return false;
+      } else if (left is WeiboEmojiSegment && right is WeiboEmojiSegment) {
+        if (left.alt != right.alt || left.url != right.url) return false;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _toggle() {
+    setState(() => _expanded = !_expanded);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final quoteStyle = widget.bodyStyle.copyWith(
+      fontSize: (widget.bodyStyle.fontSize ?? 14) * 0.92,
+      height: 1.5,
+      color: scheme.onSurfaceVariant.withValues(alpha: 0.88),
+    );
+    final summary = quotedHopsSummary(widget.hops);
+    return Container(
+      padding: const EdgeInsets.only(left: 10),
+      decoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.72),
+            width: 2,
+          ),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Semantics(
+            button: true,
+            excludeSemantics: true,
+            label: '${_expanded ? '收起引用评论' : '展开引用评论'}：$summary',
+            onTap: _toggle,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _toggle,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        summary,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyle.caption1.of(context).copyWith(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: scheme.onSurfaceVariant.withValues(
+                            alpha: 0.82,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    RotatedBox(
+                      quarterTurns: _expanded ? 2 : 0,
+                      child: GlyphIcon(
+                        Glyphs.chevronDown,
+                        size: 14,
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.68),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (_expanded)
+            ...[
+              for (var i = 0; i < widget.hops.length; i++) ...[
+                if (i > 0) const SizedBox(height: 4),
+                _QuotedHopView(
+                  hop: widget.hops[i],
+                  style: quoteStyle,
+                  linkColor: widget.linkColor,
+                  onLink: widget.onLink,
+                ),
+              ],
+            ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 引用链里的单层评论：`@作者：正文`，作者名可点进主页/链接。
+class _QuotedHopView extends StatefulWidget {
+  const _QuotedHopView({
+    required this.hop,
+    required this.style,
+    required this.linkColor,
+    required this.onLink,
+  });
+
+  final RepostHop hop;
+  final TextStyle style;
+  final Color linkColor;
+  final ValueChanged<String>? onLink;
+
+  @override
+  State<_QuotedHopView> createState() => _QuotedHopViewState();
+}
+
+class _QuotedHopViewState extends State<_QuotedHopView> {
+  TapGestureRecognizer? _authorRecognizer;
+
+  @override
+  void dispose() {
+    _authorRecognizer?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final hop = widget.hop;
+    final author = hopAuthorLabel(hop);
+    final url = hop.authorUrl?.trim() ?? '';
+    final linkable =
+        author.isNotEmpty && url.isNotEmpty && widget.onLink != null;
+    if (linkable) {
+      final recognizer = _authorRecognizer ??= TapGestureRecognizer();
+      recognizer.onTap = () => widget.onLink?.call(url);
+    }
+    final prefixSpans = <InlineSpan>[];
+    if (author.isNotEmpty) {
+      prefixSpans.add(
+        TextSpan(
+          text: '$author：',
+          recognizer: linkable ? _authorRecognizer : null,
+          style: TextStyle(
+            color: linkable
+                ? scheme.primary.withValues(alpha: 0.85)
+                : scheme.onSurfaceVariant,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      );
+    }
+    if (hop.segments.isEmpty) {
+      prefixSpans.add(const TextSpan(text: '（无正文）'));
+    }
+    return WeiboText.segments(
+      segments: hop.segments,
+      prefixSpans: prefixSpans,
+      style: widget.style,
+      linkColor: widget.linkColor,
+      onLink: widget.onLink,
+      maxLines: 6,
+      pillViewImageLinks: false,
     );
   }
 }

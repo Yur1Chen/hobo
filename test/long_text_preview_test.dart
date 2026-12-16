@@ -32,10 +32,89 @@ const _original = Status(
   user: User(id: 'u0', name: '原博主'),
 );
 
+String _segmentsText(List<WeiboSegment> segments) => segments
+    .map(
+      (segment) => switch (segment) {
+        WeiboTextSegment(:final text) => text,
+        WeiboLinkSegment(:final text) => text,
+        WeiboEmojiSegment(:final alt) => alt,
+      },
+    )
+    .join();
+
 void main() {
-  test('stripFullTextHint 兼容全文/展开全文变体并清理尾部省略号', () {
+  test('stripFullTextHint 兼容全文/展开/展开全文变体并清理尾部省略号', () {
     expect(isTruncatedWeiboHtml('普通正文以全文结尾'), isFalse);
     expect(isTruncatedWeiboHtml('截断预览...<a href="/status/1">展开全文</a>'), isTrue);
+    expect(isTruncatedWeiboHtml('截断预览...<a href="/status/1">展开</a>'), isTrue);
+    expect(isTruncatedWeiboHtml('截断预览...<span class="expand">展开</span>'), isTrue);
+    expect(
+      stripFullTextHint('截断预览 ​ ...<span class="expand">展开</span>'),
+      '截断预览',
+    );
+    expect(
+      isTruncatedWeiboHtml(
+        '<p>截断预览...<span class="expand"><span>展开</span></span></p>',
+      ),
+      isTrue,
+    );
+    expect(
+      stripFullTextHint('截断预览...<span class="expand"><span>展开</span></span>'),
+      '截断预览',
+    );
+    expect(
+      isTruncatedWeiboHtml(
+        '<span class="body">截断预览...<span class="expand">展开</span></span>',
+      ),
+      isTrue,
+    );
+    expect(
+      stripHtml(
+        stripFullTextHint(
+          '<span class="body">截断预览...<span class="expand">展开</span></span>',
+        ),
+      ),
+      '截断预览',
+    );
+    // 合法提示后跟空元素/图标仍算尾部标记；后面还有可见文字则不算末尾提示。
+    expect(
+      isTruncatedWeiboHtml(
+        '截断预览...<a href="/status/1">全文</a><span class="icon"></span>',
+      ),
+      isTrue,
+    );
+    expect(
+      stripFullTextHint(
+        '截断预览...<a href="/status/1">全文</a><span class="icon"></span>',
+      ),
+      '截断预览',
+    );
+    expect(
+      isTruncatedWeiboHtml(
+        '截断预览...<a href="/status/1">全文</a><span class="icon">图标</span>',
+      ),
+      isFalse,
+    );
+    // 零宽字符无论在提示后还是提示文字里都不能让截断识别失效。
+    expect(
+      isTruncatedWeiboHtml('截断预览...<span class="expand">展开</span>\u200B'),
+      isTrue,
+    );
+    expect(
+      stripFullTextHint('截断预览...<span class="expand">展开</span>\u200B'),
+      '截断预览',
+    );
+    expect(
+      isTruncatedWeiboHtml('截断预览...<span class="expand">展\u200B开</span>'),
+      isTrue,
+    );
+    expect(
+      isTruncatedWeiboHtml(
+        '截断预览...<span class="expand">展&#8203;开</span>&#8203;',
+      ),
+      isTrue,
+    );
+    expect(stripFullTextHint('截断预览...<a href="/status/1">展开</a>'), '截断预览');
     expect(stripFullTextHint('截断预览...<a href="/status/1">全文</a>'), '截断预览');
     expect(stripFullTextHint('截断预览…<a href="/status/1">查看全文</a>  \n'), '截断预览');
     expect(stripFullTextHint('没有截断的正文'), '没有截断的正文');
@@ -100,9 +179,16 @@ void main() {
     final roundTrip = Status.from(json);
     expect(roundTrip?.isLongText, isTrue);
     expect(roundTrip?.copyWith(attitudes: 3).isLongText, isTrue);
+
+    final spanPreview = Status.from({
+      'id': '3',
+      'mid': '3',
+      'text': '预览...<span class="expand">展开</span>',
+    });
+    expect(spanPreview!.plainText, '预览');
   });
 
-  testWidgets('普通正文接口截断预览显示行内查看全文并跳当前详情', (tester) async {
+  testWidgets('普通正文接口截断预览显示底部查看全文并跳当前详情', (tester) async {
     var opened = false;
     const status = Status(
       id: '5001',
@@ -129,10 +215,53 @@ void main() {
     await tester.pumpAndSettle();
 
     final texts = tester.widgetList<WeiboText>(find.byType(WeiboText)).toList();
-    expect(texts.single.html, '正文预览内容');
-    expect(texts.single.maxLines, 400);
-    expect(find.textContaining('查看全文', findRichText: true), findsOneWidget);
-    await tester.tapOnText(find.textRange.ofSubstring('查看全文'));
+    expect(texts.single.html, '正文预览内容…');
+    expect(texts.single.maxLines, 8);
+    expect(
+      find.descendant(
+        of: find.byType(WeiboText),
+        matching: find.textContaining('查看全文', findRichText: true),
+      ),
+      findsNothing,
+    );
+    expect(find.text('查看全文'), findsOneWidget);
+    await tester.tap(find.text('查看全文'));
+    await tester.pumpAndSettle();
+    expect(opened, isTrue);
+  });
+
+  testWidgets('尾部 span.expand 提示与布局溢出统一为卡片下方查看全文', (tester) async {
+    var opened = false;
+    const status = Status(
+      id: '5005',
+      mid: '5005',
+      textHtml: '正文预览内容 ​ ...<span class="expand">展开</span>',
+      createdAt: '',
+      source: '',
+      user: User(id: 'u1', name: '作者'),
+    );
+    await tester.pumpWidget(
+      _host(
+        Center(
+          child: SizedBox(
+            width: 360,
+            child: StatusCard(
+              status: status,
+              showActions: false,
+              onOpen: () => opened = true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final text = tester.widget<WeiboText>(find.byType(WeiboText));
+    expect(text.html, '正文预览内容…');
+    expect(text.maxLines, 8);
+    expect(find.textContaining('展开', findRichText: true), findsNothing);
+    expect(find.text('查看全文'), findsOneWidget);
+    await tester.tap(find.text('查看全文'));
     await tester.pumpAndSettle();
     expect(opened, isTrue);
   });
@@ -170,7 +299,7 @@ void main() {
     expect(opened, isTrue);
   });
 
-  testWidgets('接口截断预览清洗后为空仍保留行内查看全文', (tester) async {
+  testWidgets('接口截断预览清洗后为空仍保留查看全文入口', (tester) async {
     var opened = false;
     const status = Status(
       id: '5004',
@@ -195,10 +324,50 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.textContaining('查看全文', findRichText: true), findsOneWidget);
-    await tester.tapOnText(find.textRange.ofSubstring('查看全文'));
+    expect(find.byType(WeiboText), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(WeiboText),
+        matching: find.textContaining('查看全文', findRichText: true),
+      ),
+      findsNothing,
+    );
+    expect(find.text('查看全文'), findsOneWidget);
+    await tester.tap(find.text('查看全文'));
     await tester.pumpAndSettle();
     expect(opened, isTrue);
+  });
+
+  testWidgets('详情态截断预览保留省略号但不显示查看全文入口', (tester) async {
+    const status = Status(
+      id: '5006',
+      mid: '5006',
+      textHtml: '正文预览内容...<a href="/status/5006">全文</a>',
+      createdAt: '',
+      source: '',
+      user: User(id: 'u1', name: '作者'),
+    );
+    await tester.pumpWidget(
+      _host(
+        Center(
+          child: SizedBox(
+            width: 360,
+            child: StatusCard(
+              status: status,
+              detail: true,
+              showActions: false,
+              onOpen: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final text = tester.widget<WeiboText>(find.byType(WeiboText));
+    expect(text.html, '正文预览内容…');
+    expect(text.maxLines, 400);
+    expect(find.text('查看全文'), findsNothing);
   });
 
   testWidgets('快照模式不显示查看全文入口', (tester) async {
@@ -228,9 +397,15 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('查看全文'), findsNothing);
-    expect(find.textContaining('查看全文', findRichText: true), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(WeiboText),
+        matching: find.textContaining('查看全文', findRichText: true),
+      ),
+      findsNothing,
+    );
     final text = tester.widget<WeiboText>(find.byType(WeiboText));
-    expect(text.html, '正文预览内容');
+    expect(text.html, '正文预览内容…');
     expect(text.maxLines, 8);
   });
 
@@ -267,7 +442,13 @@ void main() {
 
     expect(find.text('收起中间转发'), findsNothing);
     expect(find.text('查看全文'), findsNothing);
-    expect(find.textContaining('查看全文', findRichText: true), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(WeiboText),
+        matching: find.textContaining('查看全文', findRichText: true),
+      ),
+      findsNothing,
+    );
     final segmentTexts = tester
         .widgetList<WeiboText>(find.byType(WeiboText))
         .where((text) => text.segments != null)
@@ -305,7 +486,104 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('查看全文', findRichText: true), findsOneWidget);
+    final segmentTexts = tester
+        .widgetList<WeiboText>(find.byType(WeiboText))
+        .where((text) => text.segments != null)
+        .map((text) => _segmentsText(text.segments!))
+        .toList();
+    expect(segmentTexts, ['转发理由', '第一层的内容…']);
+    expect(segmentTexts.where((text) => text.endsWith('…')).length, 1);
+    expect(
+      find.descendant(
+        of: find.byType(WeiboText),
+        matching: find.textContaining('查看全文', findRichText: true),
+      ),
+      findsNothing,
+    );
+    expect(find.text('查看全文'), findsOneWidget);
+    await tester.tap(find.text('查看全文'));
+    await tester.pumpAndSettle();
+    expect(opened, isTrue);
+  });
+
+  testWidgets('纯转发短 hop 截断预览仍有省略号与唯一查看全文入口', (tester) async {
+    var opened = false;
+    const status = Status(
+      id: '6007',
+      mid: '6007',
+      textHtml:
+          '转发微博//<a href="/n/甲">@甲</a>:短内容...'
+          '<a href="/status/6007">全文</a>',
+      createdAt: '',
+      source: '',
+      user: User(id: 'u1', name: '转发者'),
+      retweeted: _original,
+    );
+    await tester.pumpWidget(
+      _host(
+        Center(
+          child: SizedBox(
+            width: 360,
+            child: StatusCard(
+              status: status,
+              showActions: false,
+              onOpen: () => opened = true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('转发微博', findRichText: true), findsNothing);
+    final segmentTexts = tester
+        .widgetList<WeiboText>(find.byType(WeiboText))
+        .where((text) => text.segments != null)
+        .map((text) => _segmentsText(text.segments!))
+        .toList();
+    expect(segmentTexts, ['短内容…']);
+    expect(find.text('查看全文'), findsOneWidget);
+    await tester.tap(find.text('查看全文'));
+    await tester.pumpAndSettle();
+    expect(opened, isTrue);
+  });
+
+  testWidgets('带原博但无中间 hop 的截断预览省略号落在 lead 末尾', (tester) async {
+    var opened = false;
+    const status = Status(
+      id: '6008',
+      mid: '6008',
+      textHtml:
+          '转发理由...'
+          '<a href="/status/6008">全文</a>',
+      createdAt: '',
+      source: '',
+      user: User(id: 'u1', name: '转发者'),
+      retweeted: _original,
+    );
+    await tester.pumpWidget(
+      _host(
+        Center(
+          child: SizedBox(
+            width: 360,
+            child: StatusCard(
+              status: status,
+              showActions: false,
+              onOpen: () => opened = true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final segmentTexts = tester
+        .widgetList<WeiboText>(find.byType(WeiboText))
+        .where((text) => text.segments != null)
+        .map((text) => _segmentsText(text.segments!))
+        .toList();
+    expect(segmentTexts, ['转发理由…']);
+    expect(find.text('查看全文'), findsOneWidget);
     await tester.tap(find.text('查看全文'));
     await tester.pumpAndSettle();
     expect(opened, isTrue);
@@ -377,6 +655,50 @@ void main() {
     await tester.tap(find.text('查看全文'));
     await tester.pumpAndSettle();
     expect(opened, isTrue);
+  });
+
+  testWidgets('转发链截断预览重建时复用省略号 segments 列表', (tester) async {
+    const status = Status(
+      id: '6009',
+      mid: '6009',
+      textHtml:
+          '转发理由//<a href="/n/甲">@甲</a>:短内容...'
+          '<a href="/status/6009">全文</a>',
+      createdAt: '',
+      source: '',
+      user: User(id: 'u1', name: '转发者'),
+      retweeted: _original,
+    );
+    Widget build() => _host(
+      Center(
+        child: SizedBox(
+          width: 360,
+          child: StatusCard(
+            status: status,
+            showActions: false,
+            onOpen: () {},
+          ),
+        ),
+      ),
+    );
+    List<List<WeiboSegment>> capture() => tester
+        .widgetList<WeiboText>(find.byType(WeiboText))
+        .where((text) => text.segments != null)
+        .map((text) => text.segments!)
+        .toList();
+
+    await tester.pumpWidget(build());
+    await tester.pumpAndSettle();
+    final first = capture();
+    expect(first.length, 2);
+
+    await tester.pumpWidget(build());
+    await tester.pump();
+    final second = capture();
+    expect(second.length, first.length);
+    for (var i = 0; i < first.length; i++) {
+      expect(identical(first[i], second[i]), isTrue);
+    }
   });
 
   testWidgets('转发链展开后 hop 溢出显示入口，收起后入口消失', (tester) async {

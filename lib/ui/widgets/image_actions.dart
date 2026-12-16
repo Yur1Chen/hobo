@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
@@ -13,7 +12,7 @@ import '../nav.dart';
 import '../pages/image_viewer_page.dart';
 import 'common.dart';
 
-/// 卡片上长按缩略图：看原图 / 存到相册（支持单张、实况与一键保存所有图片）/ 复制链接。
+/// 卡片上长按缩略图：看原图 / 存到相册（支持单张、实况与一键保存所有图片）。
 ///
 /// 单放在这里而不是 `routes.dart`，是因为信息流、评论、卡片都要用，
 /// 而 `routes.dart` 已经反向依赖了这些 widget。
@@ -46,7 +45,6 @@ Future<void> showImageActions(
           '一键保存所有图片（${pics.length} 张）',
           () => unawaited(saveAllImagesToGallery(context, pics)),
         ),
-      ('复制图片链接', () => copyImageLink(context, url)),
     ],
   );
 }
@@ -196,7 +194,4 @@ Future<void> saveLiveVideoToGallery(
   }
 }
 
-void copyImageLink(BuildContext context, String url) {
-  Clipboard.setData(ClipboardData(text: url));
-  showHoboToast(context, '图片链接已复制');
-}
+

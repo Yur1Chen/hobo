@@ -9,20 +9,6 @@ import '../../data/image_disk_cache.dart';
 import '../../data/repost_chain.dart';
 import 'glyphs.dart';
 
-/// 正文末尾的行内操作链接（例如 `… 查看全文`）：省略号沿用正文样式，
-/// 链接文字用 linkColor 并复用正常的点击识别体系。
-class WeiboTrailingAction {
-  const WeiboTrailingAction({
-    this.leading = '… ',
-    required this.label,
-    required this.onTap,
-  });
-
-  final String leading;
-  final String label;
-  final VoidCallback onTap;
-}
-
 /// 微博正文的富文本：链接可点，`<img>` 表情按行高内联成图片。
 ///
 /// 支持两种入参：
@@ -44,7 +30,6 @@ class WeiboText extends StatefulWidget {
     this.pillViewImageLinks = false,
     this.prefixSpans = const [],
     this.onOverflowChanged,
-    this.trailingAction,
   }) : segments = null;
 
   const WeiboText.segments({
@@ -59,7 +44,6 @@ class WeiboText extends StatefulWidget {
     this.pillViewImageLinks = true,
     this.prefixSpans = const [],
     this.onOverflowChanged,
-    this.trailingAction,
   }) : html = '';
 
   final String html;
@@ -81,9 +65,6 @@ class WeiboText extends StatefulWidget {
 
   /// 布局后文本是否超出 [maxLines]（仅传入时启用额外测量）。
   final ValueChanged<bool>? onOverflowChanged;
-
-  /// 末尾行内操作链接；回调每次点击时现读当前 widget，避免闭包陈旧。
-  final WeiboTrailingAction? trailingAction;
 
   @override
   State<WeiboText> createState() => _WeiboTextState();
@@ -109,9 +90,6 @@ class _WeiboTextState extends State<WeiboText> {
   bool? _builtTappable;
   bool? _builtPillViewImage;
   List<InlineSpan>? _builtPrefixSpans;
-  bool? _builtHasTrailingAction;
-  String? _builtTrailingLeading;
-  String? _builtTrailingLabel;
   TextSpan? _span;
   bool? _reportedOverflow;
   double? _reportedWidth;
@@ -180,7 +158,7 @@ class _WeiboTextState extends State<WeiboText> {
     final emojiCacheWidth = (emojiSize * dpr).round().clamp(32, 128);
     final spans = <InlineSpan>[...widget.prefixSpans];
     final segments = widget.segments ?? parseWeiboHtml(widget.html);
-    if (segments.isEmpty && spans.isEmpty && widget.trailingAction == null) {
+    if (segments.isEmpty && spans.isEmpty) {
       return TextSpan(text: '', style: style);
     }
     final tappable = widget.onLink != null || widget.onLinkSegment != null;
@@ -240,22 +218,6 @@ class _WeiboTextState extends State<WeiboText> {
           );
       }
     }
-    final trailing = widget.trailingAction;
-    if (trailing != null) {
-      if (trailing.leading.isNotEmpty) {
-        spans.add(TextSpan(text: trailing.leading));
-      }
-      final recognizer = TapGestureRecognizer()
-        ..onTap = () => widget.trailingAction?.onTap();
-      _recognizers.add(recognizer);
-      spans.add(
-        TextSpan(
-          text: trailing.label,
-          recognizer: recognizer,
-          style: TextStyle(color: linkColor),
-        ),
-      );
-    }
     return TextSpan(children: spans, style: style);
   }
 
@@ -270,10 +232,6 @@ class _WeiboTextState extends State<WeiboText> {
         );
     final linkColor = widget.linkColor ?? context.colorScheme.primary;
     final tappable = widget.onLink != null || widget.onLinkSegment != null;
-    final trailing = widget.trailingAction;
-    final hasTrailing = trailing != null;
-    final trailingLeading = trailing?.leading ?? '';
-    final trailingLabel = trailing?.label ?? '';
     if (_span == null ||
         _builtHtml != widget.html ||
         !identical(_builtSegments, widget.segments) ||
@@ -282,10 +240,7 @@ class _WeiboTextState extends State<WeiboText> {
         _builtLinkColor != linkColor ||
         _builtTappable != tappable ||
         _builtPillViewImage != widget.pillViewImageLinks ||
-        !identical(_builtPrefixSpans, widget.prefixSpans) ||
-        _builtHasTrailingAction != hasTrailing ||
-        _builtTrailingLeading != trailingLeading ||
-        _builtTrailingLabel != trailingLabel) {
+        !identical(_builtPrefixSpans, widget.prefixSpans)) {
       _disposeRecognizers();
       _span = _buildSpan(baseStyle, linkColor);
       _builtHtml = widget.html;
@@ -296,9 +251,6 @@ class _WeiboTextState extends State<WeiboText> {
       _builtTappable = tappable;
       _builtPillViewImage = widget.pillViewImageLinks;
       _builtPrefixSpans = widget.prefixSpans;
-      _builtHasTrailingAction = hasTrailing;
-      _builtTrailingLeading = trailingLeading;
-      _builtTrailingLabel = trailingLabel;
     }
     final rich = Text.rich(
       _span!,

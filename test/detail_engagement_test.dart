@@ -517,6 +517,31 @@ void main() {
       expect(find.text('重新加载全文'), findsNothing);
     });
 
+    testWidgets('主楼 span.expand 截断预览也会自动回源全文', (tester) async {
+      const truncated = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '截断预览 ​ ...<span class="expand">展开</span>',
+        createdAt: '',
+        source: '',
+        user: User(id: 'u1', name: '作者'),
+      );
+      repo.detailStatus = truncated;
+      repo.fullText = 'span 标记展开后的完整正文';
+      await tester.pumpWidget(
+        host(
+          const DetailPage(statusId: '100', mid: '100', status: truncated),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(repo.fullTextIds, contains('100'));
+      expect(
+        find.textContaining('span 标记展开后的完整正文', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('查看全文'), findsNothing);
+    });
+
     testWidgets('详情页主楼全文回源失败显示重新加载全文并可重试', (tester) async {
       const truncated = Status(
         id: '100',

@@ -1058,7 +1058,6 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   /// 更多操作菜单：静图由长按触发，实况图由顶栏「更多」触发（长按让给实况播放）。
   Future<void> _showActions(int index) async {
     final pic = widget.pics[index.clamp(0, widget.pics.length - 1)];
-    final url = pic.large.isNotEmpty ? pic.large : pic.thumb;
     final title = widget.pics.length > 1
         ? '${pic.isLive ? '实况图' : '图片'} ${index + 1}/${widget.pics.length}'
         : (pic.isLive ? '实况图' : '图片');
@@ -1074,21 +1073,6 @@ class _ImageViewerPageState extends State<ImageViewerPage>
           ('保存图片', _saveCurrentStill),
         if (widget.pics.length > 1)
           ('一键保存所有图片（${widget.pics.length} 张）', _saveAll),
-        (
-          '复制图片链接',
-          () {
-            Clipboard.setData(ClipboardData(text: url));
-            showHoboToast(context, '图片链接已复制');
-          },
-        ),
-        if (pic.isLive)
-          (
-            '复制实况视频链接',
-            () {
-              Clipboard.setData(ClipboardData(text: pic.live));
-              showHoboToast(context, '实况视频链接已复制');
-            },
-          ),
       ],
     );
   }
@@ -2112,24 +2096,9 @@ class _TopBar extends StatelessWidget {
                 color: Color(0xFFFFFFFF),
               ),
               tooltip: '更多选项',
-            )
-          else
-            IconButton(
-              onPressed: () => _copyLink(context),
-              icon: const GlyphIcon(
-                HoboGlyphs.link,
-                size: 22,
-                color: Color(0xFFFFFFFF),
-              ),
-              tooltip: '复制图片链接',
             ),
         ],
       ),
     );
-  }
-
-  void _copyLink(BuildContext context) {
-    Clipboard.setData(ClipboardData(text: pic.large));
-    showHoboToast(context, '图片链接已复制');
   }
 }

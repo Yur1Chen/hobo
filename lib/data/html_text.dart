@@ -224,43 +224,108 @@ List<WeiboSegment> parseWeiboHtml(String html) {
   return result;
 }
 
-const _fullTextAnchorTexts = {'全文', '展开全文', '查看全文'};
-final _anchorToken = RegExp(
-  r'<a\b([^>]*)>([\s\S]*?)</a>',
-  caseSensitive: false,
-);
+const _fullTextAnchorTexts = {'全文', '展开全文', '查看全文', '展开'};
+const _hintTagNames = {'a', 'span'};
+const _voidTags = {
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+};
 final _anyTagToken = RegExp(r'<[^>]*>');
-final _onlyTrailingMarkup = RegExp(
-  r'^(?:\s|&nbsp;|&#160;|<[^>]*>)*$',
-  caseSensitive: false,
-);
+final _tagNamePattern = RegExp(r'^<\s*/?\s*([a-zA-Z][\w-]*)');
+final _closingTagStart = RegExp(r'^<\s*/');
 final _whitespace = RegExp(r'\s+');
+final _zeroWidthChars = RegExp(r'[\u200B\u200C\u200D\uFEFF]');
+final _imageTagToken = RegExp(r'<img\b', caseSensitive: false);
 
-/// 接口在长文预览末尾附带「全文 / 展开全文 / 查看全文」链接，据此判断正文是否只是
-/// 截断预览。兼容锚点内嵌标签/实体、换行空白以及链接外层包裹的闭合标签；
-/// 只认末尾的链接，避免普通正文以“全文”二字结尾或中间引用被误判。
+class _OpenTagFrame {
+  const _OpenTagFrame({
+    required this.name,
+    required this.start,
+    required this.contentStart,
+  });
+
+  final String name;
+  final int start;
+  final int contentStart;
+}
+
+/// 接口在长文预览末尾附带「全文 / 展开全文 / 展开 / 查看全文」提示（可能包在
+/// `<a>` 或 `<span class="expand">` 里，允许互相嵌套），据此判断正文是否只是截断预览。
+/// 兼容内嵌标签/实体、换行空白与零宽字符、以及提示外层包裹的闭合标签；只认末尾的
+/// 提示，避免普通正文以“全文/展开”结尾或中间引用被误判。
 ({int start, int end})? _trailingFullTextAnchorSpan(String? html) {
   if (html == null || html.isEmpty) return null;
   final source = html.trimRight();
-  RegExpMatch? last;
-  for (final match in _anchorToken.allMatches(source)) {
-    last = match;
+  final stack = <_OpenTagFrame>[];
+  ({int start, int closeEnd})? best;
+  for (final match in _anyTagToken.allMatches(source)) {
+    final raw = match.group(0)!;
+    final name = _tagNamePattern.firstMatch(raw)?.group(1)?.toLowerCase();
+    if (name == null) continue;
+    if (_closingTagStart.hasMatch(raw)) {
+      final index = stack.lastIndexWhere((frame) => frame.name == name);
+      if (index < 0) continue;
+      final open = stack[index];
+      stack.removeRange(index, stack.length);
+      if (!_hintTagNames.contains(name)) continue;
+      final body = _visibleHintText(source.substring(open.contentStart, match.start));
+      if (!_fullTextAnchorTexts.contains(body)) continue;
+      if (!_isOnlyTrailingMarkup(source.substring(match.end))) continue;
+      if (best == null || match.end >= best.closeEnd) {
+        best = (start: open.start, closeEnd: match.end);
+      }
+    } else {
+      if (raw.endsWith('/>') || _voidTags.contains(name)) continue;
+      stack.add(
+        _OpenTagFrame(name: name, start: match.start, contentStart: match.end),
+      );
+    }
   }
-  if (last == null) return null;
-  if (!_onlyTrailingMarkup.hasMatch(source.substring(last.end))) return null;
-  final body = decodeHtmlEntities(last.group(2) ?? '')
-      .replaceAll(_anyTagToken, '')
+  if (best == null) return null;
+  return (start: best.start, end: source.length);
+}
+
+String _visibleHintText(String raw) {
+  final plain = decodeHtmlEntities(raw.replaceAll(_anyTagToken, ''))
       .replaceAll('\u00A0', ' ')
-      .replaceAll(_whitespace, '');
-  if (!_fullTextAnchorTexts.contains(body)) return null;
-  return (start: last.start, end: source.length);
+      .replaceAll(_zeroWidthChars, '');
+  return plain.replaceAll(_whitespace, '');
+}
+
+bool _isOnlyTrailingMarkup(String raw) {
+  final plain = decodeHtmlEntities(raw.replaceAll(_anyTagToken, ''))
+      .replaceAll('\u00A0', ' ')
+      .replaceAll(_zeroWidthChars, '');
+  return plain.trim().isEmpty;
+}
+
+/// 轻量判断一段正文 HTML 是否有可见内容（文字、链接文字或表情），不写入解析缓存。
+bool hasVisibleWeiboHtml(String? html) {
+  if (html == null || html.isEmpty) return false;
+  if (_imageTagToken.hasMatch(html)) return true;
+  final plain = decodeHtmlEntities(html.replaceAll(_anyTagToken, ''))
+      .replaceAll('\u00A0', ' ')
+      .replaceAll(_zeroWidthChars, '');
+  return plain.replaceAll(_whitespace, '').isNotEmpty;
 }
 
 bool isTruncatedWeiboHtml(String? html) =>
     _trailingFullTextAnchorSpan(html) != null;
 
 final _trailingMarkup = RegExp(
-  r'(?:</?p\b[^>]*>|<br\s*/?>|&nbsp;|&#160;|\s)+$',
+  r'(?:</?p\b[^>]*>|<br\s*/?>|&nbsp;|&#160;|\u200B|\u200C|\u200D|\uFEFF|\s)+$',
   caseSensitive: false,
 );
 final _trailingEllipsis = RegExp(
