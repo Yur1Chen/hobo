@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
+import 'package:flutter/gestures.dart' show DeviceGestureSettings;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
@@ -244,6 +245,11 @@ class _ImageViewerPageState extends State<ImageViewerPage>
 
   /// 长图放大后上下拖动的权重：手指走 1，图片走 1.6，长图一屏一屏挪得快一些。
   static const _longPanWeight = 1.6;
+
+  /// 未放大时抬高给 [InteractiveViewer] 的 MediaQuery touchSlop（panSlop = touchSlop * 2），
+  /// 让它的 ScaleGestureRecognizer 不会把单指横滑当成平移抢走 PageView 的翻页手势；
+  /// 双指缩放走独立的 computeScaleSlop，不受 touchSlop 影响。
+  static const _zoomOnlyTouchSlop = 10000.0;
 
   late final PageController _pageController = PageController(
     initialPage: widget.initialIndex,
@@ -1377,6 +1383,9 @@ class _ImageViewerPageState extends State<ImageViewerPage>
       },
       child: imageLayer,
     );
+    // 返回时只有当前页参与 Hero，避免系统边缘返回恰逢 PageView 停在两页之间时
+    // 两页各飞回一个缩略图。
+    heroWidget = HeroMode(enabled: index == _index, child: heroWidget);
 
     Widget content = heroWidget;
 
@@ -1436,11 +1445,12 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     }
 
     // 长图：横向按宽度铺满后没得平移（也在这一档保留翻页），纵向自己带权重地滚。
+    final panEnabled = _currentZoomed && !longImage;
     Widget viewer = InteractiveViewer(
       transformationController: _controllerFor(index),
       // 长图的平移由 [_panLongImage] 接管：InteractiveViewer 的边界按整块视口算，
       // 长图放大后滚不到图片底部。
-      panEnabled: _currentZoomed && !longImage,
+      panEnabled: panEnabled,
       minScale: 1.0,
       maxScale: knownAspect == null
           ? LongImageFit.defaultMaxScale
@@ -1449,6 +1459,19 @@ class _ImageViewerPageState extends State<ImageViewerPage>
         if (_liveHolding) _onLiveHoldEnd();
       },
       child: Center(child: content),
+    );
+    // 始终保留这层 MediaQuery，缩放状态切换时不重建 InteractiveViewer：
+    // 未放大时抬高 touchSlop（panSlop = touchSlop * 2），让它的 ScaleGestureRecognizer
+    // 不把单指横滑当成平移抢走 PageView 的翻页手势；双指缩放走独立的 computeScaleSlop，
+    // 不受 touchSlop 影响。放大后恢复原值，单指平移照常。
+    final media = MediaQuery.of(context);
+    viewer = MediaQuery(
+      data: media.copyWith(
+        gestureSettings: panEnabled
+            ? media.gestureSettings
+            : const DeviceGestureSettings(touchSlop: _zoomOnlyTouchSlop),
+      ),
+      child: viewer,
     );
     if (longImage) {
       // 只读指针事件，不和页面的 tap / 双击 / 横滑抢手势竞技场。

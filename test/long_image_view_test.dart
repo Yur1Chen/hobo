@@ -266,6 +266,18 @@ void main() {
     final panned = viewerOf(tester).transformationController!.value;
     expect(_translationY(panned), closeTo(-160, 1));
     expect(_scale(panned), closeTo(readable, 0.01));
+
+    // 长图这一档仍要能横滑翻到下一张（首段位移超过 36 也不能被缩放识别器抢走）。
+    final g = await tester.startGesture(const Offset(760, 300));
+    await g.moveBy(const Offset(-300, 0));
+    await tester.pump(const Duration(milliseconds: 16));
+    await g.moveBy(const Offset(-300, 0));
+    await tester.pump(const Duration(milliseconds: 16));
+    await g.moveBy(const Offset(-140, 0));
+    await tester.pump(const Duration(milliseconds: 16));
+    await g.up();
+    await tester.pumpAndSettle();
+    expect(find.text('2 / 2'), findsOneWidget);
   });
 
   testWidgets('长图放大后甩一下会多滑一段，且停在图片边界内', (tester) async {
