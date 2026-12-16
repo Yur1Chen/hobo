@@ -10,6 +10,7 @@ import 'package:video_player/video_player.dart';
 import '../../data/api.dart';
 import '../../data/media_saver.dart';
 import '../../data/models.dart';
+import '../../data/network_info.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
 import '../routes.dart';
@@ -182,6 +183,10 @@ class _VideoPageState extends State<VideoPage> {
   late VideoQuality? _quality = _video.current;
   late VideoSpeed _speed = VideoSpeed.normal;
 
+  /// 已尝试从网页版详情补全清晰度的视频下标；以及本次网络默认选低档标记。
+  final Set<int> _enrichedIndexes = {};
+  bool _preferLowest = false;
+
   /// 长按临时倍速；松手或取消时清零并恢复到 [_speed]。
   double? _boostRate;
   bool _saving = false;
@@ -236,20 +241,78 @@ class _VideoPageState extends State<VideoPage> {
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
   }
 
+  VideoInfo? _videoFromStatus(Status? status, int index) {
+    if (status == null) return null;
+    final fresh =
+        status.videoAt(index) ??
+        status.retweeted?.videoAt(index) ??
+        status.video ??
+        status.retweeted?.video;
+    if (fresh == null || fresh.url.isEmpty) return null;
+    return fresh;
+  }
+
   Future<VideoInfo?> _refreshVideoInfo() async {
     final statusId = _video.statusId.trim();
     if (statusId.isEmpty) return null;
+    final repo = context.read<Repo>();
     try {
-      final status = await context.read<Repo>().detail(statusId, force: true);
-      final fresh =
-          status?.videoAt(_video.index) ??
-          status?.retweeted?.videoAt(_video.index) ??
-          status?.video ??
-          status?.retweeted?.video;
-      if (fresh == null || fresh.url.isEmpty) return null;
+      final desktop = _videoFromStatus(
+        await repo.desktopDetail(statusId, force: true),
+        _video.index,
+      );
+      if (desktop != null) return desktop;
+    } on Object {
+      // 落到移动端详情兜底。
+    }
+    try {
+      final fresh = _videoFromStatus(
+        await repo.detail(statusId, force: true),
+        _video.index,
+      );
       return fresh;
     } on Object {
       return null;
+    }
+  }
+
+  /// 首次/切条前：必要时用网页版详情补全多清晰度，再按当前网络选默认档。
+  Future<void> _prepareCurrent() async {
+    final index = _index;
+    final video = _videos[index];
+    final statusId = video.statusId.trim();
+    final needsEnrich =
+        statusId.isNotEmpty &&
+        !_enrichedIndexes.contains(index) &&
+        (video.qualities.length < 2 ||
+            video.qualities.every((q) => q.height <= 0));
+    if (needsEnrich) {
+      _enrichedIndexes.add(index);
+      try {
+        final status = await context
+            .read<Repo>()
+            .desktopDetail(statusId)
+            .timeout(const Duration(milliseconds: 1200));
+        final fresh = _videoFromStatus(status, index);
+        if (mounted &&
+            _index == index &&
+            fresh != null &&
+            fresh.qualities.length >= _videos[index].qualities.length) {
+          setState(() => _videos[index] = fresh);
+        }
+      } on Object {
+        // 桌面详情失败不阻塞播放，继续用列表里的视频信息。
+      }
+    }
+    final kind = await NetworkInfo.activeKind();
+    if (!mounted || _index != index) return;
+    _preferLowest = kind == NetworkKind.mobile;
+    final routed = defaultVideoQuality(
+      _videos[index],
+      preferLowest: _preferLowest,
+    );
+    if (routed != null) {
+      setState(() => _quality = routed);
     }
   }
 
@@ -292,10 +355,14 @@ class _VideoPageState extends State<VideoPage> {
     bool allowRefresh = true,
   }) async {
     final switching = _controller != null;
+    if (!switching) {
+      await _prepareCurrent();
+      if (!mounted) return false;
+    }
     final attempts = buildVideoPlaybackAttempts(
       _video,
       _quality,
-      allowFallback: !switching,
+      allowFallback: !switching && !_preferLowest,
     );
     if (attempts.isEmpty) {
       if (!switching && allowRefresh && _video.statusId.isNotEmpty) {

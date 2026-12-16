@@ -9,6 +9,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -44,6 +46,7 @@ class MainActivity : FlutterActivity() {
     private val iconChannelName = "hobo/icon"
     private val browserChannelName = "hobo/browser"
     private val shareChannelName = "hobo/share"
+    private val networkChannelName = "hobo/network"
     private val storageRequestCode = 0x4d44
     private val shareExecutor = Executors.newSingleThreadExecutor()
     private val shareFileSeq = AtomicInteger(0)
@@ -229,6 +232,13 @@ class MainActivity : FlutterActivity() {
                         val url = call.argument<String>("url").orEmpty()
                         result.success(openInBrowser(url))
                     }
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, networkChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "activeNetworkKind" -> result.success(activeNetworkKind())
                     else -> result.notImplemented()
                 }
             }
@@ -695,6 +705,20 @@ class MainActivity : FlutterActivity() {
             resolver.update(uri, values, null, null)
         }
         return uri.toString()
+    }
+
+    private fun activeNetworkKind(): String {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return "unknown"
+        val network = cm.activeNetwork ?: return "unknown"
+        val caps = cm.getNetworkCapabilities(network) ?: return "unknown"
+        return when {
+            caps.hasCapability(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasCapability(NetworkCapabilities.TRANSPORT_ETHERNET) -> "wifi"
+            caps.hasCapability(NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile"
+            cm.isActiveNetworkMetered -> "mobile"
+            else -> "wifi"
+        }
     }
 
     private fun defaultName(ext: String): String =

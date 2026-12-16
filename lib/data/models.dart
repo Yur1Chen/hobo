@@ -538,6 +538,14 @@ class StatusMedia {
   bool get isVideo => video != null;
 }
 
+/// 网络路由默认清晰度：移动网络取最低档；WiFi/未知沿用解析阶段默认档
+/// （桌面 `playback_list` 已按最高 ≤1080p、优先 H.264 选好）。
+VideoQuality? defaultVideoQuality(VideoInfo video, {required bool preferLowest}) {
+  if (video.qualities.isEmpty) return null;
+  if (preferLowest) return video.qualities.last;
+  return video.current ?? video.qualities.first;
+}
+
 class BigPicInfo {
   const BigPicInfo({required this.url, this.scheme = ''});
 
@@ -1605,23 +1613,27 @@ _PlaybackEntry _pickDefaultPlayback(List<_PlaybackEntry> entries) {
 /// - 桌面端接口（分组流 `groupstimeline` / 在线收藏 `all_fav`）下发的 `stream_url_hd` 等
 ///   旧字段既是明文 `http://`，又经常带着已过期的缓存 `Expires`（直连必 403），
 ///   而同条响应的 `playback_list` 是实时重签的 `https://` 多清晰度流，必须优先使用；
-/// - 移动端 `m.weibo.cn` 没有 `playback_list`，仍走 `stream_url_hd` / `urls.*` 并升级 HTTPS。
+/// - 移动端 `m.weibo.cn` 没有 `playback_list`，按明确档位从高到低挑
+///   `mp4_1080p` / `mp4_720p` / `stream_url_hd` / `urls.*` 并升级 HTTPS。移动端的
+///   `stream_url_hd` 常实际指向 `mp4_hd`（540×960，480p 标清），不能排在 720p 前。
 String _pickDirectVideoUrl(
   Map<String, dynamic>? media,
   Map<String, dynamic>? urls,
   List<_PlaybackEntry> playbackEntries,
 ) {
   final legacyRaw = <String>[
-    media?.str('stream_url_hd') ?? '',
-    media?.str('stream_url') ?? '',
+    media?.str('mp4_1080p_mp4') ?? '',
+    urls?.str('mp4_1080p_mp4') ?? '',
     media?.str('mp4_720p_mp4') ?? '',
-    media?.str('mp4_hd_url') ?? '',
-    media?.str('mp4_sd_url') ?? '',
     urls?.str('mp4_720p_mp4') ?? '',
-    urls?.str('mp4_hd_mp4') ?? '',
-    urls?.str('mp4_ld_mp4') ?? '',
-    urls?.str('hevc_mp4_hd') ?? '',
+    media?.str('stream_url_hd') ?? '',
     urls?.str('stream_url_hd') ?? '',
+    media?.str('mp4_hd_url') ?? '',
+    urls?.str('mp4_hd_mp4') ?? '',
+    urls?.str('hevc_mp4_hd') ?? '',
+    media?.str('stream_url') ?? '',
+    media?.str('mp4_sd_url') ?? '',
+    urls?.str('mp4_ld_mp4') ?? '',
     urls?.str('stream_url') ?? '',
   ].map((u) => u.trim()).where((u) => u.isNotEmpty).toList();
 

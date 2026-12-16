@@ -327,7 +327,7 @@ class _FeedPageState extends State<FeedPage>
         case FeedTabItem.recommend:
           return FeedController(
             (cursor, {required force}) =>
-                repo.container('102803', sinceId: cursor, force: force),
+                repo.recommendFeed(cursor: cursor, force: force),
           );
         case FeedTabItem.special:
           return FeedController(
@@ -371,7 +371,7 @@ class _FeedPageState extends State<FeedPage>
         case FeedTabItem.none:
           return FeedController(
             (cursor, {required force}) =>
-                repo.container('102803', sinceId: cursor, force: force),
+                repo.recommendFeed(cursor: cursor, force: force),
           );
     }
   }

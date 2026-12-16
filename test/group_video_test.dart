@@ -176,7 +176,7 @@ void main() {
       );
     });
 
-    test('移动端 m.weibo.cn 视频解析保持兼容', () {
+    test('移动端 m.weibo.cn 视频解析优先选 urls 里的高清档，不把 stream_url_hd 当高清', () {
       final status = Status.from(
         _json('''
       {
@@ -201,7 +201,8 @@ void main() {
 
       final video = status!.video!;
       expect(video.cover, 'https://wx1.sinaimg.cn/orj480/m.jpg');
-      expect(video.url, 'https://f.video.weibocdn.com/u0/m480.mp4?label=mp4_hd');
+      expect(video.url, 'https://f.video.weibocdn.com/u0/m720.mp4?label=mp4_720p');
+      expect(video.current?.label, '高清');
       expect(video.qualities.length, 2);
     });
   });
@@ -323,6 +324,60 @@ void main() {
         isDirectVideoMediaUrl('https://wx4.sinaimg.cn/large/scrubber.jpg'),
         isFalse,
       );
+    });
+  });
+
+  group('网络路由默认清晰度', () {
+    const video = VideoInfo(
+      title: 't',
+      cover: '',
+      url: 'https://f.video.weibocdn.com/o0/1080.mp4',
+      qualities: [
+        VideoQuality(
+          label: '高清 1080p',
+          url: 'https://f.video.weibocdn.com/o0/1080.mp4',
+          height: 1920,
+        ),
+        VideoQuality(
+          label: '高清 720p',
+          url: 'https://f.video.weibocdn.com/o0/720.mp4',
+          height: 1280,
+        ),
+        VideoQuality(
+          label: '标清 480p',
+          url: 'https://f.video.weibocdn.com/o0/480.mp4',
+          height: 960,
+        ),
+      ],
+    );
+
+    test('WiFi 沿用解析默认档，移动网络取最低档', () {
+      expect(
+        defaultVideoQuality(video, preferLowest: false)?.label,
+        '高清 1080p',
+      );
+      expect(
+        defaultVideoQuality(video, preferLowest: true)?.label,
+        '标清 480p',
+      );
+    });
+
+    test('单档/无档位时安全回退', () {
+      const single = VideoInfo(
+        title: 't',
+        cover: '',
+        url: 'https://f.video.weibocdn.com/o0/a.mp4',
+        qualities: [
+          VideoQuality(label: '高清', url: 'https://f.video.weibocdn.com/o0/a.mp4'),
+        ],
+      );
+      expect(defaultVideoQuality(single, preferLowest: true)?.url, single.url);
+      const empty = VideoInfo(
+        title: 't',
+        cover: '',
+        url: 'https://f.video.weibocdn.com/o0/a.mp4',
+      );
+      expect(defaultVideoQuality(empty, preferLowest: true), isNull);
     });
   });
 }

@@ -142,6 +142,56 @@ Map<String, String> parseTagCursor(String? cursor) {
   }
 }
 
+/// 容器接口请求是否在翻页：`since_id` 续页或 `page > 1`。
+bool isContainerContinuation(String? sinceId, Map<String, String> extra) =>
+    (sinceId != null && sinceId.isNotEmpty) ||
+    (int.tryParse(extra['page'] ?? '') ?? 1) > 1;
+
+/// 容器接口响应 → 信息流页。
+///
+/// 访客只拿得到第一页：继续翻页会被要求登录（`ok:-100`），此时当到底处理，
+/// 避免列表卡在反复加载却始终刷不出新内容。
+FeedPage parseContainerPage(
+  Map<String, dynamic> root, {
+  required bool guest,
+  required bool continuing,
+}) {
+  if (guest && continuing && root.intOf('ok', 1) == -100) {
+    return const FeedPage([], null);
+  }
+  final page = parseCards(root);
+  if (page.items.isEmpty && root.intOf('ok', 1) != 1) {
+    final message = root.str('msg', '加载失败');
+    if (message.contains('还没有内容') || message.contains('暂无')) {
+      return const FeedPage([], null);
+    }
+    throw ApiException(message);
+  }
+  return page;
+}
+
+/// 网页版推荐流（`ajax/feed/hottimeline`）响应 → 信息流页。
+///
+/// `page` 是本次请求的 `max_id`（从 0 开始）；非空列表时下一页游标为 `page + 1`。
+FeedPage parseHotTimelinePage(
+  Map<String, dynamic> root, {
+  required int page,
+}) {
+  if (root.intOf('ok', 1) == -100) throw ApiException(_guestBlocked);
+  if (root.intOf('ok', 1) != 1) {
+    throw ApiException(
+      firstNonEmpty([
+        root.str('message'),
+        root.str('msg'),
+        '推荐流加载失败',
+      ]),
+    );
+  }
+  final items = statusesOf(root.arr('statuses'));
+  if (items.isEmpty) return const FeedPage([], null);
+  return FeedPage(items, '${page + 1}');
+}
+
 class Repo extends ChangeNotifier {
   Repo({
     required this.store,
@@ -169,6 +219,10 @@ class Repo extends ChangeNotifier {
   String? visitorCookie;
   int _visitorAt = 0;
   Future<String>? _visitorPending;
+
+  /// 桌面详情短期缓存：给视频页补全 `playback_list`，避免反复打开重复请求。
+  static const _desktopDetailTtlMs = 5 * 60 * 1000;
+  final Map<String, ({DateTime at, Status status})> _desktopDetailCache = {};
 
   /// 全局本地收藏状态：跨账号与纯本地模式共用，切号与登出都保留。
   final Map<String, bool> localFavoriteIds = {};
@@ -276,6 +330,7 @@ class Repo extends ChangeNotifier {
     String url,
     String? cookie, {
     bool force = false,
+    bool returnGuestLoginRequired = false,
   }) async {
     final active = session;
     if (active != null || (cookie != null && cookie != visitorCookie)) {
@@ -291,9 +346,15 @@ class Repo extends ChangeNotifier {
     }
     if (root != null && root.intOf('ok', 1) != -100) return root;
     final fresh = await _visitorFor(first);
-    if (fresh == first) throw ApiException(_guestBlocked);
+    if (fresh == first) {
+      if (returnGuestLoginRequired && root != null) return root;
+      throw ApiException(_guestBlocked);
+    }
     final retry = await Api.get(url, fresh, force: true);
-    if (retry.intOf('ok', 1) == -100) throw ApiException(_guestBlocked);
+    if (retry.intOf('ok', 1) == -100) {
+      if (returnGuestLoginRequired) return retry;
+      throw ApiException(_guestBlocked);
+    }
     return retry;
   }
 
@@ -486,6 +547,7 @@ class Repo extends ChangeNotifier {
     settings.clearGroupFeedTab();
     _avatarCacheKey = null;
     _avatarCache = '';
+    _desktopDetailCache.clear();
     _cachedFollowGroups = const [];
     _cachedFollowGroupsAt = 0;
     _specialUids = const {};
@@ -547,20 +609,55 @@ class Repo extends ChangeNotifier {
       if (sinceId != null && sinceId.isNotEmpty) 'since_id': sinceId,
       ...extra,
     };
+    final continuing = isContainerContinuation(sinceId, extra);
+    final isGuest = guest;
     final root = await _get(
       Api.url('https://m.weibo.cn/api/container/getIndex', params),
       cookie ?? this.cookie(),
       force: force,
+      returnGuestLoginRequired: continuing && isGuest,
     );
-    final page = parseCards(root);
-    if (page.items.isEmpty && root.intOf('ok', 1) != 1) {
-      final message = root.str('msg', '加载失败');
-      if (message.contains('还没有内容') || message.contains('暂无')) {
-        return const FeedPage([], null);
+    return parseContainerPage(
+      root,
+      guest: isGuest,
+      continuing: continuing,
+    );
+  }
+
+  /// 首页「推荐」流：登录态走 m.weibo.cn 的 102803 容器；访客改走网页版
+  /// `ajax/feed/hottimeline`。m.weibo.cn 的 102803 对访客续页会回 `ok:-100`，
+  /// 而网页版游客态可以凭访客 cookie 按 `max_id` 一直翻页。
+  Future<FeedPage> recommendFeed({String? cursor, bool force = false}) async {
+    if (!guest) return container('102803', sinceId: cursor, force: force);
+    final page = math.max(0, int.tryParse(cursor ?? '') ?? 0);
+    final url = Api.url('https://weibo.com/ajax/feed/hottimeline', {
+      'group_id': '102803',
+      'containerid': '102803',
+      'extparam': 'discover',
+      'count': '10',
+      'refresh_type': '1',
+      'refresh': '0',
+      'since_id': '0',
+      'max_id': '$page',
+    });
+    var activeCookie = cookie() ?? await _visitorFor(null);
+    Map<String, dynamic> root;
+    for (var attempt = 0; ; attempt++) {
+      try {
+        root = await Api.getDesktop(url, activeCookie);
+      } on ApiHttpException catch (e) {
+        if (attempt > 0 || (e.code != 432 && e.code != 403)) rethrow;
+        final fresh = await _visitorFor(activeCookie);
+        if (fresh == activeCookie) rethrow;
+        activeCookie = fresh;
+        continue;
       }
-      throw ApiException(message);
+      if (root.intOf('ok', 1) != -100 || attempt > 0) break;
+      final fresh = await _visitorFor(activeCookie);
+      if (fresh == activeCookie) break;
+      activeCookie = fresh;
     }
-    return page;
+    return parseHotTimelinePage(root, page: page);
   }
 
   /// 「关注」流：走 `/feed/friends`，游标是 `max_id`。
@@ -1481,6 +1578,60 @@ class Repo extends ChangeNotifier {
       force: force,
     );
     return _statusFromDetailRoot(id, root);
+  }
+
+  /// 网页版单条微博详情：给视频页补全 `playback_list` 多清晰度。
+  /// 失败返回 null，调用方继续用列表里已有的视频信息。
+  Future<Status?> desktopDetail(String id, {bool force = false}) async {
+    if (id.isEmpty) return null;
+    final cached = _desktopDetailCache[id];
+    if (!force &&
+        cached != null &&
+        DateTime.now().difference(cached.at).inMilliseconds <
+            _desktopDetailTtlMs) {
+      return cached.status;
+    }
+    final loggedIn = hasSession();
+    String activeCookie;
+    try {
+      activeCookie = loggedIn
+          ? _desktopCookie()
+          : (cookie() ?? await _visitorFor(null));
+    } on Object {
+      return null;
+    }
+    final url = Api.url('https://weibo.com/ajax/statuses/show', {'id': id});
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final root = await Api.getDesktop(url, activeCookie);
+        if (root.intOf('ok', 1) == -100) {
+          if (!loggedIn && attempt == 0) {
+            final fresh = await _visitorFor(activeCookie);
+            if (fresh != activeCookie) {
+              activeCookie = fresh;
+              continue;
+            }
+          }
+          return null;
+        }
+        final status = Status.from(root);
+        if (status == null) return null;
+        _desktopDetailCache[id] = (at: DateTime.now(), status: status);
+        return status;
+      } on ApiHttpException catch (e) {
+        if (!loggedIn && attempt == 0 && (e.code == 432 || e.code == 403)) {
+          final fresh = await _visitorFor(activeCookie);
+          if (fresh != activeCookie) {
+            activeCookie = fresh;
+            continue;
+          }
+        }
+        return null;
+      } on Object {
+        return null;
+      }
+    }
+    return null;
   }
 
   /// 只读详情缓存，缓存未命中时不发起网络请求（用于首帧直接铺全文）。
