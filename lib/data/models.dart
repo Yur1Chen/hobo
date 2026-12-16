@@ -801,6 +801,7 @@ class Status {
     this.isVote = false,
     this.voteId,
     this.visibility,
+    this.isLongText = false,
   });
 
   final String id;
@@ -825,6 +826,10 @@ class Status {
   final bool isVote;
   final String? voteId;
   final StatusVisibility? visibility;
+
+  /// 接口的长微博标记。注意：详情接口返回完整正文时也可能为 true，
+  /// 所以“当前文本是否只是截断预览”仍以 [isTruncatedWeiboHtml] 的末尾链接判断为准。
+  final bool isLongText;
 
   /// 本条微博的全部配图（不含视频封面），顺序与接口一致。
   List<Pic> get pics => [
@@ -856,7 +861,7 @@ class Status {
   /// 是否被编辑过：接口有时只给 `edit_at` / `edited` / `is_edit` 而不带 `edit_count`。
   bool get isEdited => editCount > 0 || edited;
 
-  String get plainText => stripHtml(textHtml);
+  String get plainText => stripHtml(stripFullTextHint(textHtml));
 
   Status copyWith({
     String? textHtml,
@@ -866,6 +871,8 @@ class Status {
     int? comments,
     int? reposts,
     User? user,
+    Status? retweeted,
+    bool? isLongText,
   }) {
     return Status(
       id: id,
@@ -876,7 +883,7 @@ class Status {
       user: user ?? this.user,
       media: media,
       bigPic: bigPic,
-      retweeted: retweeted,
+      retweeted: retweeted ?? this.retweeted,
       reposts: reposts ?? this.reposts,
       comments: comments ?? this.comments,
       attitudes: attitudes ?? this.attitudes,
@@ -888,6 +895,7 @@ class Status {
       isVote: isVote,
       voteId: voteId,
       visibility: visibility,
+      isLongText: isLongText ?? this.isLongText,
     );
   }
 
@@ -934,6 +942,7 @@ class Status {
       if (isEdited) 'edited': true,
       'is_vote': isVote ? 1 : 0,
       'vote_id': voteId,
+      if (isLongText) 'isLongText': true,
     };
   }
 
@@ -1027,6 +1036,7 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
     isVote: isVote,
     voteId: voteId,
     visibility: parseStatusVisibility(o),
+    isLongText: o.boolean('isLongText') || o.boolean('is_long_text'),
   );
 }
 

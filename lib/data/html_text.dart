@@ -224,16 +224,62 @@ List<WeiboSegment> parseWeiboHtml(String html) {
   return result;
 }
 
-/// 接口在长文预览末尾附带指向原博的「全文」链接，据此判断正文是否只是截断预览。
-/// 只认末尾的「全文」链接，避免普通正文以“全文”二字结尾或中间引用被误判。
-final _trailingFullTextLink = RegExp(
-  r'<a\b[^>]*>\s*全文\s*</a>\s*$',
+const _fullTextAnchorTexts = {'全文', '展开全文', '查看全文'};
+final _anchorToken = RegExp(
+  r'<a\b([^>]*)>([\s\S]*?)</a>',
+  caseSensitive: false,
+);
+final _anyTagToken = RegExp(r'<[^>]*>');
+final _onlyTrailingMarkup = RegExp(
+  r'^(?:\s|&nbsp;|&#160;|<[^>]*>)*$',
+  caseSensitive: false,
+);
+final _whitespace = RegExp(r'\s+');
+
+/// 接口在长文预览末尾附带「全文 / 展开全文 / 查看全文」链接，据此判断正文是否只是
+/// 截断预览。兼容锚点内嵌标签/实体、换行空白以及链接外层包裹的闭合标签；
+/// 只认末尾的链接，避免普通正文以“全文”二字结尾或中间引用被误判。
+({int start, int end})? _trailingFullTextAnchorSpan(String? html) {
+  if (html == null || html.isEmpty) return null;
+  final source = html.trimRight();
+  RegExpMatch? last;
+  for (final match in _anchorToken.allMatches(source)) {
+    last = match;
+  }
+  if (last == null) return null;
+  if (!_onlyTrailingMarkup.hasMatch(source.substring(last.end))) return null;
+  final body = decodeHtmlEntities(last.group(2) ?? '')
+      .replaceAll(_anyTagToken, '')
+      .replaceAll('\u00A0', ' ')
+      .replaceAll(_whitespace, '');
+  if (!_fullTextAnchorTexts.contains(body)) return null;
+  return (start: last.start, end: source.length);
+}
+
+bool isTruncatedWeiboHtml(String? html) =>
+    _trailingFullTextAnchorSpan(html) != null;
+
+final _trailingMarkup = RegExp(
+  r'(?:</?p\b[^>]*>|<br\s*/?>|&nbsp;|&#160;|\s)+$',
+  caseSensitive: false,
+);
+final _trailingEllipsis = RegExp(
+  r'(?:\.{2,}|…+|&hellip;|&#8230;|&#x2026;)\s*$',
   caseSensitive: false,
 );
 
-bool isTruncatedWeiboHtml(String? html) {
-  if (html == null || html.isEmpty) return false;
-  return _trailingFullTextLink.hasMatch(html.trimRight());
+/// 去掉接口预览末尾的「全文」链接（以及紧挨它的省略号、空白/换行/段落标签），
+/// 保留原始 `textHtml` 不改写，供展示层和纯文本摘要统一使用。
+String stripFullTextHint(String? html) {
+  if (html == null || html.isEmpty) return '';
+  final span = _trailingFullTextAnchorSpan(html);
+  if (span == null) return html;
+  final trimmed = html.trimRight();
+  var cleaned = trimmed.substring(0, span.start);
+  cleaned = cleaned.replaceFirst(_trailingMarkup, '');
+  cleaned = cleaned.replaceFirst(_trailingEllipsis, '');
+  cleaned = cleaned.replaceFirst(_trailingMarkup, '');
+  return cleaned.trimRight();
 }
 
 /// 纯文本：链接只留文字，表情留 alt。

@@ -591,7 +591,9 @@ class _StatusListState extends State<StatusList> {
             StatusCard(
               status: status,
               selected: selection != null && selection == status.id,
-              onOpen: () => widget.onOpenStatus?.call(status),
+              onOpen: widget.onOpenStatus == null
+                  ? null
+                  : () => widget.onOpenStatus!(status),
               onOpenQuoted: widget.onOpenStatus,
               onUser: widget.onOpenUser,
               onImage: widget.onOpenImage,

@@ -169,5 +169,24 @@ void main() {
       );
       expect(statusCopyText(status), '转发理由\n\n//@原作者：原文内容');
     });
+
+    test('复制截断预览时剥离尾部全文链接与省略号', () {
+      const status = Status(
+        id: 's3',
+        mid: 'm3',
+        textHtml: '预览文本...<a href="/status/s3">全文</a>',
+        createdAt: '',
+        source: '',
+        retweeted: Status(
+          id: 's0',
+          mid: 'm0',
+          textHtml: '<p>原博预览...<a href="/status/s0"><span>全文</span></a></p>',
+          createdAt: '',
+          source: '',
+          user: User(id: 'u2', name: '原作者'),
+        ),
+      );
+      expect(statusCopyText(status), '预览文本\n\n//@原作者：原博预览');
+    });
   });
 }

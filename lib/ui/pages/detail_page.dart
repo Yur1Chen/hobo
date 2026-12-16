@@ -48,6 +48,7 @@ class _DetailPageState extends State<DetailPage> {
   Status? _status;
   bool _loading = true;
   bool _expandingFullText = false;
+  bool _fullTextFailed = false;
   bool _started = false;
   bool _loadingComments = true;
   bool _loadingMore = false;
@@ -301,6 +302,7 @@ class _DetailPageState extends State<DetailPage> {
         }
         _loading = false;
         _expandingFullText = false;
+        _fullTextFailed = false;
       });
     }
 
@@ -316,6 +318,7 @@ class _DetailPageState extends State<DetailPage> {
               _status = cached;
               _loading = false;
               _expandingFullText = false;
+              _fullTextFailed = false;
             });
           }
         } on Object {
@@ -366,6 +369,7 @@ class _DetailPageState extends State<DetailPage> {
         _status = status;
         _loading = false;
         _expandingFullText = false;
+        _fullTextFailed = _looksTruncated(status);
       });
     } on Object catch (e) {
       if (!mounted || request != _statusRequest) return;
@@ -373,8 +377,18 @@ class _DetailPageState extends State<DetailPage> {
         _error = e.toString();
         _loading = false;
         _expandingFullText = false;
+        _fullTextFailed = _looksTruncated(_status);
       });
     }
+  }
+
+  void _retryFullText() {
+    if (_status == null) return;
+    setState(() {
+      _expandingFullText = true;
+      _fullTextFailed = false;
+    });
+    unawaited(_loadStatus());
   }
 
   Future<void> _loadComments({bool more = false}) async {
@@ -724,7 +738,31 @@ class _DetailPageState extends State<DetailPage> {
         onLink: (url) => handleLink(context, url),
         onEditHistory: () => openStatusEditHistory(context, status),
         onQuotedEditHistory: (quoted) => openStatusEditHistory(context, quoted),
+        onQuotedFullTextLoaded: (full) {
+          if (!mounted || full.isEmpty) return;
+          final latest = _status;
+          final quoted = latest?.retweeted;
+          if (latest == null || quoted == null || quoted.textHtml == full) {
+            return;
+          }
+          setState(() {
+            _status = latest.copyWith(
+              retweeted: quoted.copyWith(textHtml: full),
+            );
+          });
+        },
       ),
+      if (_fullTextFailed && _looksTruncated(status))
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: _retryFullText,
+              child: const Text('重新加载全文'),
+            ),
+          ),
+        ),
       if (status.isVote && status.voteId != null) ...[
         const SizedBox(height: 10),
         HoboCard(

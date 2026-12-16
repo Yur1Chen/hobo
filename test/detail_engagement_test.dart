@@ -514,6 +514,70 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('正在展开全文…'), findsNothing);
+      expect(find.text('重新加载全文'), findsNothing);
+    });
+
+    testWidgets('详情页主楼全文回源失败显示重新加载全文并可重试', (tester) async {
+      const truncated = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '截断预览...<a href="/status/100">全文</a>',
+        createdAt: '',
+        source: '',
+        user: User(id: 'u1', name: '作者'),
+      );
+      repo.detailStatus = truncated;
+      repo.fullText = null;
+      await tester.pumpWidget(
+        host(
+          const DetailPage(statusId: '100', mid: '100', status: truncated),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('重新加载全文'), findsOneWidget);
+      // 模型保留原始 textHtml 的预览标记，只在展示层清洗原生「全文」链接。
+      final card = tester.widget<StatusCard>(find.byType(StatusCard).first);
+      expect(card.status.textHtml, contains('全文'));
+
+      repo.fullText = '重试后的完整正文内容';
+      await tester.tap(find.text('重新加载全文'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('重试后的完整正文内容', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('重新加载全文'), findsNothing);
+    });
+
+    testWidgets('详情页引用原博全文回源后回写父级状态供复制分享使用', (tester) async {
+      const originalPreview = Status(
+        id: '200',
+        mid: '200',
+        textHtml: '原博预览...<a href="/status/200">全文</a>',
+        createdAt: '',
+        source: '',
+        user: User(id: 'u2', name: '原博主'),
+      );
+      const repost = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '转发正文',
+        createdAt: '',
+        source: '',
+        user: User(id: 'u1', name: '转发者'),
+        retweeted: originalPreview,
+      );
+      repo.detailStatus = repost;
+      repo.fullText = '完整的原博正文';
+      await tester.pumpWidget(
+        host(
+          const DetailPage(statusId: '100', mid: '100', status: repost),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(repo.fullTextIds, contains('200'));
+      final card = tester.widget<StatusCard>(find.byType(StatusCard).first);
+      expect(card.status.retweeted?.textHtml, '完整的原博正文');
     });
 
     testWidgets('评论首屏失败展示错误可重试，且详情互动列表始终强制回源', (tester) async {
