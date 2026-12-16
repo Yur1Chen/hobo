@@ -580,10 +580,15 @@ class _Header extends StatelessWidget {
     }
 
     // 详情页保留完整元数据（精确时间、机型来源、IP 属地与编辑历史胶囊）。
+    final exactTime = formatWeiboTimeExact(
+      status.createdAt,
+      alwaysShowDate: true,
+    );
+    final timeLabel = exactTime.isNotEmpty
+        ? exactTime
+        : formatWeiboTime(status.createdAt);
     final meta = joinMeta([
-      formatWeiboTime(status.createdAt),
-      if (isRelativeWeiboTime(status.createdAt))
-        formatWeiboTimeExact(status.createdAt),
+      timeLabel,
       status.source,
       if (status.region.isNotEmpty) status.region,
     ]);
@@ -2270,7 +2275,7 @@ class ActionRow extends StatelessWidget {
                         : '赞 ${status.attitudes}',
                     filled: status.liked,
                     animateFill: true,
-                    color: status.liked ? context.colorScheme.error : muted,
+                    color: status.liked ? context.like : muted,
                     compact: true,
                     onPressed: onLike,
                   ),
@@ -2354,7 +2359,7 @@ class ActionRow extends StatelessWidget {
                   : '赞 ${status.attitudes}',
               filled: status.liked,
               animateFill: true,
-              color: status.liked ? context.colorScheme.error : null,
+              color: status.liked ? context.like : null,
               onPressed: onLike,
             ),
           ),

@@ -918,7 +918,7 @@ class _DetailPageState extends State<DetailPage> {
               icon: _footerGlyph(
                 HoboGlyphs.like,
                 filled: status.liked,
-                color: status.liked ? scheme.error : iconColor,
+                color: status.liked ? context.like : iconColor,
               ),
             ),
             Builder(

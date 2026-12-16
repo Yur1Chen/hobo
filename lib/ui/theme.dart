@@ -128,6 +128,9 @@ extension HoboColors on BuildContext {
 
   Color get danger => scheme.error;
 
+  /// 点赞红：比 Material error 的砖红更明亮柔和，深浅色各取一档。
+  Color get like => isDark ? const Color(0xFFFF6B7A) : const Color(0xFFD93A4A);
+
   Color get success => const Color(0xFF30D158);
 
   Color get cardFill => surfaceLevel.next.colorOf(scheme);

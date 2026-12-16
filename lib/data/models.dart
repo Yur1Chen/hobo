@@ -2892,8 +2892,9 @@ String formatWeiboTime(String? raw) {
   return '${date.year}-$month-$day';
 }
 
-/// 准确发布时间：今天只给 `10:23`，今年给 `11-19 10:23`，跨年带年份。
-String formatWeiboTimeExact(String? raw) {
+/// 准确发布时间：默认今天只给 `10:23`，今年给 `11-19 10:23`，跨年带年份。
+/// [alwaysShowDate] 为 true 时今天也带日期（`12-16 10:23`）。
+String formatWeiboTimeExact(String? raw, {bool alwaysShowDate = false}) {
   final millis = weiboTimeMillis(raw);
   if (millis == null) return '';
   final date = DateTime.fromMillisecondsSinceEpoch(millis);
@@ -2901,7 +2902,10 @@ String formatWeiboTimeExact(String? raw) {
   final clock =
       '${date.hour.toString().padLeft(2, '0')}:'
       '${date.minute.toString().padLeft(2, '0')}';
-  if (date.year == now.year && date.month == now.month && date.day == now.day) {
+  if (!alwaysShowDate &&
+      date.year == now.year &&
+      date.month == now.month &&
+      date.day == now.day) {
     return clock;
   }
   final month = date.month.toString().padLeft(2, '0');

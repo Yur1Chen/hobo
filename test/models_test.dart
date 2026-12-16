@@ -207,6 +207,10 @@ void main() {
         formatWeiboTimeExact(normalized),
         matches(RegExp(r'^(\d{2}:\d{2}|\d{2}-\d{2} \d{2}:\d{2})$')),
       );
+      expect(
+        formatWeiboTimeExact(normalized, alwaysShowDate: true),
+        matches(RegExp(r'^(\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}$')),
+      );
       expect(isRelativeWeiboTime(normalized), true);
       expect(formatWeiboTime('01:23'), '01:23');
     });

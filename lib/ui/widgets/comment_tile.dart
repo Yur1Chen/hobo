@@ -6,6 +6,7 @@ import '../../data/font_scale.dart';
 import '../../data/models.dart';
 import '../../data/settings.dart';
 import '../font_tuning.dart';
+import '../theme.dart';
 import 'glyphs.dart';
 import 'remote_image.dart';
 import 'status_card.dart' show PicGrid;
@@ -379,7 +380,7 @@ class _CompactLikeButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
     final color = liked
-        ? scheme.error
+        ? context.like
         : scheme.onSurfaceVariant.withValues(alpha: 0.78);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
