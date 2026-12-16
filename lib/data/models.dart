@@ -291,9 +291,10 @@ String livePlayUrl(String raw) {
 /// 2. `pic` —— 单张图评论（`m.weibo.cn/comments/hotflow` 的图片评论就是这个结构）；
 /// 3. `pic_ids` + `pic_infos` —— weibo.com 那套，`pic_infos` 缺项时按 id 拼地址兜底。
 ///
-/// 去重按**图片文件名**而不是完整 URL：同一张图会以不同尺寸目录
-/// （`mw2000` / `large` / `orj360`）和不同 CDN 域名（`wx1` / `wx2` / `wx3` / `ss1`）
-/// 各给一次，按 URL 比会把同一张图当成两张，界面上就重复了。
+/// 去重按 **pic id**（[_picKey] 忽略域名、尺寸目录与扩展名）而不是完整 URL：
+/// 同一张图会以不同尺寸目录（`mw2000` / `large` / `orj360`）、不同 CDN 域名
+/// （`wx1` / `wx2` / `wx3` / `ss1`）或 `.gif` / `.jpg` 各给一次，按 URL 比会把
+/// 同一张图当成两张，界面上就重复了。
 List<Pic> picsOf(Map<String, dynamic> o) {
   final out = <Pic>[];
   final seen = <String>{};
@@ -338,12 +339,16 @@ List<Pic> picsOf(Map<String, dynamic> o) {
   return out;
 }
 
-/// 去重用的键：图片文件名（`0092j2IYgy1ij7ljfblb3j30j60tr7e4.jpg`）。
-/// 域名与尺寸目录都不参与比较 —— 它们只是同一张图的不同取法。
+/// 去重用的键：图片文件名去掉扩展名的 pic id
+/// （`0092j2IYgy1ij7ljfblb3j30j60tr7e4`）。
+/// 域名、尺寸目录和扩展名都不参与比较 —— 同一张图会以 `.gif` / `.jpg`
+/// 或不同尺寸目录各给一次，例如缺 `pic_infos` 时按 id 拼出的 `.jpg` 兜底。
 String _picKey(String url) {
   if (url.isEmpty) return '';
   final path = Uri.tryParse(url)?.path ?? url;
-  return path.split('/').last;
+  final name = path.split('/').last;
+  final dot = name.lastIndexOf('.');
+  return dot > 0 ? name.substring(0, dot) : name;
 }
 
 /// 视频 / 实况占位：`url` 里没有真实文件名，只有 `&690` 这类占位串，请求必 404。
@@ -1191,7 +1196,7 @@ List<StatusMedia>? _mixMediaItems(Map<String, dynamic> o, String id) {
 /// 2. `pics[]` 里 `type=video` 的条目 —— 访客态把多视频摊平成图片数组；
 /// 3. 老的 `pics[]` + `page_info` —— 单视频 / 多图，行为必须与以前一致。
 ///
-/// 去重按封面文件名（[_picKey]）：同一条视频会在 `pics[]`、`page_info`、
+/// 去重按封面 pic id（[_picKey]，忽略域名、尺寸目录与扩展名）：同一条视频会在 `pics[]`、`page_info`、
 /// `mix_media_info` 里各出现一次，按完整 URL 比（尺寸目录 / 签名不同）会当成几条。
 List<StatusMedia> _buildMedia({
   required Map<String, dynamic> o,

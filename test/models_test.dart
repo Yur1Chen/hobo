@@ -421,6 +421,32 @@ void main() {
       expect(pics.length, 1);
     });
 
+    test('GIF 配图缺少 pic_infos 时不会被 pic_ids 兜底拼出的 .jpg 重复', () {
+      final status = Status.from(json('''
+      {
+        "id": "5376737640713907",
+        "text": "GIF 配图",
+        "pic_ids": ["aaa", "bbb"],
+        "pics": [
+          {"pid": "aaa", "url": "https://wx4.sinaimg.cn/orj360/aaa.jpg",
+           "large": {"url": "https://wx4.sinaimg.cn/mw2000/aaa.jpg"}},
+          {"pid": "bbb", "url": "https://wx3.sinaimg.cn/orj360/bbb.gif",
+           "type": "gifvideos",
+           "videoSrc": "https://g.us.sinaimg.cn/o0/bbb.mp4",
+           "large": {"url": "https://wx3.sinaimg.cn/mw2000/bbb.gif"}}
+        ]
+      }
+      '''));
+      expect(status, isNotNull);
+      expect(
+        status!.pics.length,
+        2,
+        reason: '同一张 GIF 只保留 .gif，不追加兜底 .jpg',
+      );
+      expect(status.pics[1].large, contains('/bbb.gif'));
+      expect(status.pics[1].isLive, isFalse);
+    });
+
     test('真正不同的图不会被误合并', () {
       final pics = picsOf(json('''
       {

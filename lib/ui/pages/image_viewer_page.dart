@@ -207,6 +207,7 @@ class ImageViewerPage extends StatefulWidget {
     this.routeAnimation,
     this.sourceCornerRadius = AppCorner.md,
     this.batchSaver,
+    this.liveVideoLoader,
     this.status,
     this.statusIds = const [],
     this.onOpenStatus,
@@ -232,6 +233,10 @@ class ImageViewerPage extends StatefulWidget {
     void Function(int current, int total) onProgress,
   )?
   batchSaver;
+
+  /// 可选注入的实况视频缓存器（测试用）；不传则走 [MediaSaver.cacheLiveVideo]。
+  final Future<File> Function(String url, String? cookie, bool force)?
+  liveVideoLoader;
 
   @override
   State<ImageViewerPage> createState() => _ImageViewerPageState();
@@ -483,11 +488,14 @@ class _ImageViewerPageState extends State<ImageViewerPage>
 
     try {
       final cookie = context.read<Repo>().cookie();
-      final file = await MediaSaver.cacheLiveVideo(
-        pic.live,
-        cookie: cookie,
-        force: forceRetry,
-      );
+      final loader = widget.liveVideoLoader;
+      final file = loader != null
+          ? await loader(pic.live, cookie, forceRetry)
+          : await MediaSaver.cacheLiveVideo(
+              pic.live,
+              cookie: cookie,
+              force: forceRetry,
+            );
       if (!mounted || gen != _liveGen) return;
       final ctrl = VideoPlayerController.file(file);
       await ctrl.initialize();
@@ -1167,36 +1175,49 @@ class _ImageViewerPageState extends State<ImageViewerPage>
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (current.isLive)
+                          // 实况控制与保存全部同处简略框上方的一行，左右分列；
+                          // 不再额外占一行叠到图片内容上，也避免左右浮层高度错位。
+                          if (current.isLive || widget.pics.length > 1)
                             Padding(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 14,
                               ),
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: _LiveControls(
-                                  state: _liveState,
-                                  playing: _livePlaying,
-                                  muted: _liveMuted,
-                                  onTogglePlay: _onLivePillTap,
-                                  onToggleMute: _toggleLiveMute,
-                                ),
-                              ),
-                            ),
-                          // 保存全部在简略框上方：框贴底、按钮浮在它头顶，
-                          // 手滑到框上想点正文时不会先点到按钮。
-                          if (widget.pics.length > 1)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
-                              child: Align(
-                                alignment: Alignment.centerRight,
-                                child: _SaveAllPill(
-                                  total: widget.pics.length,
-                                  saving: _savingAll,
-                                  current: _saveAllCurrent,
-                                  savingTotal: _saveAllTotal,
-                                  onTap: _saveAll,
-                                ),
+                              child: Row(
+                                mainAxisAlignment:
+                                    current.isLive && widget.pics.length > 1
+                                    ? MainAxisAlignment.spaceBetween
+                                    : widget.pics.length > 1
+                                    ? MainAxisAlignment.end
+                                    : MainAxisAlignment.start,
+                                children: [
+                                  if (current.isLive)
+                                    _LiveControls(
+                                      state: _liveState,
+                                      playing: _livePlaying,
+                                      muted: _liveMuted,
+                                      onTogglePlay: _onLivePillTap,
+                                      onToggleMute: _toggleLiveMute,
+                                    ),
+                                  if (widget.pics.length > 1)
+                                    Flexible(
+                                      child: Padding(
+                                        padding: EdgeInsets.only(
+                                          left: current.isLive ? 8 : 0,
+                                        ),
+                                        child: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          alignment: Alignment.centerRight,
+                                          child: _SaveAllPill(
+                                            total: widget.pics.length,
+                                            saving: _savingAll,
+                                            current: _saveAllCurrent,
+                                            savingTotal: _saveAllTotal,
+                                            onTap: _saveAll,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
                           if (_currentCaption.isNotEmpty)
@@ -1793,69 +1814,106 @@ class _LiveControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final label = switch (state) {
+    final failed = state == _LiveState.failed;
+    // 所有状态都保持两个字的文案 + 固定 16×16 图标槽位：播放、加载、失败时
+    // 按钮宽度不变，不会把右侧声音按钮挤走；播放态靠图标（暂停）与蓝色高亮区分。
+    final label = failed ? '重试' : '实况';
+    final semanticsLabel = switch (state) {
       _LiveState.loading => '实况加载中',
-      _LiveState.failed => '实况失败 · 重试',
-      _LiveState.ready => playing ? '实况播放中' : '实况',
-      _LiveState.idle => '实况',
+      _LiveState.failed => '实况加载失败，点击重试',
+      _LiveState.ready => playing ? '实况播放中，点击暂停' : '播放实况',
+      _LiveState.idle => '播放实况',
     };
+    final Widget icon;
+    if (state == _LiveState.loading) {
+      icon = const ActivityIndicator(size: 14, color: Color(0xFFFFFFFF));
+    } else if (failed) {
+      icon = const GlyphIcon(
+        HoboGlyphs.refresh,
+        size: 16,
+        color: Color(0xFFFFFFFF),
+      );
+    } else if (playing) {
+      icon = const GlyphIcon(
+        HoboGlyphs.pause,
+        size: 16,
+        color: Color(0xFFFFFFFF),
+      );
+    } else {
+      icon = const GlyphIcon(
+        HoboGlyphs.livePhoto,
+        size: 16,
+        color: Color(0xFFFFFFFF),
+      );
+    }
     final activeColor = context.colorScheme.primary;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        GestureDetector(
-          onTap: onTogglePlay,
-          behavior: HitTestBehavior.opaque,
-          child: Container(
-            height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: ShapeDecoration(
-              color: playing
-                  ? activeColor.withValues(alpha: 0.85)
-                  : const Color(0x8A141414),
-              shape: AppShape.full,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (state == _LiveState.loading)
-                  const ActivityIndicator(size: 14, color: Color(0xFFFFFFFF))
-                else
-                  const GlyphIcon(
-                    HoboGlyphs.livePhoto,
-                    size: 16,
-                    color: Color(0xFFFFFFFF),
+        Semantics(
+          container: true,
+          button: true,
+          excludeSemantics: true,
+          enabled: state != _LiveState.loading,
+          label: semanticsLabel,
+          onTap: state == _LiveState.loading ? null : onTogglePlay,
+          child: GestureDetector(
+            onTap: onTogglePlay,
+            behavior: HitTestBehavior.opaque,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: ShapeDecoration(
+                color: playing
+                    ? activeColor.withValues(alpha: 0.85)
+                    : const Color(0x8A141414),
+                shape: AppShape.full,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(width: 16, height: 16, child: Center(child: icon)),
+                  const SizedBox(width: 6),
+                  Text(
+                    label,
+                    style: AppTextStyle.caption1.of(context).copyWith(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: const Color(0xFFFFFFFF),
+                    ),
                   ),
-                const SizedBox(width: 6),
-                Text(
-                  label,
-                  style: AppTextStyle.caption1.of(context).copyWith(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: const Color(0xFFFFFFFF),
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
         if (state == _LiveState.ready) ...[
           const SizedBox(width: 8),
-          GestureDetector(
+          Semantics(
+            container: true,
+            button: true,
+            excludeSemantics: true,
+            toggled: muted,
+            label: '静音',
             onTap: onToggleMute,
-            behavior: HitTestBehavior.opaque,
-            child: Container(
-              width: 36,
-              height: 36,
-              alignment: Alignment.center,
-              decoration: const ShapeDecoration(
-                color: Color(0x8A141414),
-                shape: AppShape.full,
-              ),
-              child: GlyphIcon(
-                muted ? HoboGlyphs.volumeOff : HoboGlyphs.volumeOn,
-                size: 17,
-                color: const Color(0xFFFFFFFF),
+            child: GestureDetector(
+              onTap: onToggleMute,
+              behavior: HitTestBehavior.opaque,
+              child: Container(
+                width: 36,
+                height: 36,
+                alignment: Alignment.center,
+                decoration: const ShapeDecoration(
+                  color: Color(0x8A141414),
+                  shape: AppShape.full,
+                ),
+                child: GlyphIcon(
+                  muted ? HoboGlyphs.volumeOff : HoboGlyphs.volumeOn,
+                  size: 17,
+                  color: const Color(0xFFFFFFFF),
+                ),
               ),
             ),
           ),
