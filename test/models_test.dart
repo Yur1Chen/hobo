@@ -82,6 +82,270 @@ void main() {
     });
   });
 
+  group('投票对象', () {
+    test('网页版详情 vote_object 解析标题、作者、选项、人数与截止时间', () {
+      final status = Status.from(
+        json('''
+      {
+        "id": "5377180291041759",
+        "text": "口服螺内酯，以下不正确的是？（多选题）",
+        "user": {"id": "2576278033", "screen_name": "皮肤科杨希川教授"},
+        "page_info": {
+          "type": "23",
+          "object_type": "hudongvote",
+          "card_info": {
+            "vote_object": {
+              "id": "2026_12263366_-_60e43e",
+              "content": "口服螺内酯，以下说法不正确的是？",
+              "user_id": 2576278033,
+              "user_nick": "皮肤科杨希川教授",
+              "is_multi_select": 1,
+              "minimum": 1,
+              "maximum": 2,
+              "part_info": 17,
+              "expire_date": 1798107947,
+              "state": 1,
+              "parted": 0,
+              "vote_list": [
+                {"id": "32490821", "content": "可以治疗男性雄激素性脱发", "part_num": "7", "part_ratio": "0.32", "selected": 0},
+                {"id": "32490822", "content": "可以治疗女性痤疮", "part_num": "1", "part_ratio": "0.05", "selected": 0},
+                {"id": "32490823", "content": "可以治疗女性雄激素性脱发", "part_num": "1", "part_ratio": "0.05", "selected": 0},
+                {"id": "32490824", "content": "可以妊娠期使用", "part_num": "13", "part_ratio": "0.59", "selected": 0}
+              ]
+            }
+          }
+        }
+      }
+      '''),
+      );
+      expect(status, isNotNull);
+      expect(status!.isVote, isTrue);
+      expect(status.voteId, '2026_12263366_-_60e43e');
+      final vote = status.voteInfo;
+      expect(vote, isNotNull);
+      expect(vote!.id, '2026_12263366_-_60e43e');
+      expect(vote.title, '口服螺内酯，以下说法不正确的是？');
+      expect(vote.author?.name, '皮肤科杨希川教授');
+      expect(vote.options.map((o) => o.title).toList(), [
+        '可以治疗男性雄激素性脱发',
+        '可以治疗女性痤疮',
+        '可以治疗女性雄激素性脱发',
+        '可以妊娠期使用',
+      ]);
+      expect(vote.options.first.partRatio, closeTo(32, 0.001));
+      expect(vote.options.last.partNum, '13');
+      expect(vote.isMultiSelect, isTrue);
+      expect(vote.maxSelect, 2);
+      expect(vote.partNum, 17);
+      expect(vote.expireAt?.millisecondsSinceEpoch, 1798107947 * 1000);
+      expect(vote.parted, isFalse);
+
+      // toJson / Status.from 缓存回读后投票信息完整保留。
+      final cached = Status.from(status.toJson());
+      expect(cached, isNotNull);
+      expect(cached!.isVote, isTrue);
+      expect(cached.voteId, '2026_12263366_-_60e43e');
+      expect(cached.voteInfo?.id, '2026_12263366_-_60e43e');
+      expect(cached.voteInfo?.title, '口服螺内酯，以下说法不正确的是？');
+      expect(cached.voteInfo?.author?.name, '皮肤科杨希川教授');
+      expect(cached.voteInfo?.author?.id, '2576278033');
+      expect(cached.voteInfo?.isMultiSelect, isTrue);
+      expect(cached.voteInfo?.maxSelect, 2);
+      expect(cached.voteInfo?.partNum, 17);
+      expect(cached.voteInfo?.parted, isFalse);
+      expect(
+        cached.voteInfo?.expireAt?.millisecondsSinceEpoch,
+        1798107947 * 1000,
+      );
+      expect(cached.voteInfo?.options.length, 4);
+      expect(cached.voteInfo?.options.first.partRatio, closeTo(32, 0.001));
+      expect(cached.voteInfo?.options.last.partNum, '13');
+      expect(
+        cached.voteInfo?.options.every((o) => !o.selected),
+        isTrue,
+      );
+
+      // 已投/选中态也要能往返。
+      const voted = VoteInfo(
+        id: 'v-voted',
+        title: '已投',
+        isMultiSelect: true,
+        maxSelect: 2,
+        partNum: 3,
+        parted: true,
+        options: [
+          VoteOption(
+            id: '1',
+            title: '选项一',
+            partNum: '2',
+            partRatio: 66.7,
+            selected: true,
+          ),
+        ],
+      );
+      final votedCached = Status.from(
+        const Status(
+          id: 'v-status',
+          mid: 'v-status',
+          textHtml: '投票',
+          createdAt: '',
+          source: '',
+          isVote: true,
+          voteId: 'v-voted',
+          voteInfo: voted,
+        ).toJson(),
+      );
+      expect(votedCached!.voteInfo?.parted, isTrue);
+      expect(votedCached.voteInfo?.options.single.selected, isTrue);
+      expect(votedCached.voteInfo?.options.single.partRatio, closeTo(66.7, 0.01));
+    });
+
+    test('投票剩余时间文案按截止时间计算', () {
+      final vote = VoteInfo(
+        id: 'v1',
+        title: '投票',
+        expireAt: DateTime(2026, 12, 24, 18, 25, 47),
+      );
+      final before = DateTime(2026, 12, 17, 19, 19);
+      expect(vote.isExpiredAt(before), isFalse);
+      expect(vote.remainingLabelAt(before), '还有 6 天结束');
+      expect(
+        vote.remainingLabelAt(DateTime(2026, 12, 24, 10)),
+        '还有 8 小时结束',
+      );
+      expect(vote.remainingLabelAt(DateTime(2026, 12, 24, 19)), '投票已结束');
+    });
+
+    test('移动端只有 is_vote 与 t.cn 链接时 voteId/voteInfo 为空', () {
+      final status = Status.from(
+        json('''
+      {
+        "id": "5377180291041759",
+        "text": "投票 <a href='http://t.cn/AXQxNqnS'>网页链接</a>",
+        "is_vote": 1
+      }
+      '''),
+      );
+      expect(status, isNotNull);
+      expect(status!.isVote, isTrue);
+      expect(status.voteId, isNull);
+      expect(status.voteInfo, isNull);
+    });
+
+    test('投票卡片展示层只过滤顶层最后一条投票短链，保留普通链接与引用链', () {
+      const multi =
+          "投票 <a href='http://t.cn/OTHER'>网页链接</a> "
+          "<a href='http://t.cn/AXQxNqnS'>网页链接</a>";
+      final cleanedMulti = stripVoteDisplayLinkHtml(multi);
+      expect(cleanedMulti, contains('OTHER'));
+      expect(cleanedMulti, isNot(contains('AXQxNqnS')));
+
+      const quoted =
+          "投票 <a href='http://t.cn/AXQxNqnS'>网页链接</a> "
+          "//@A:引用 <a href='http://t.cn/OTHER'>网页链接</a>";
+      final cleanedQuoted = stripVoteDisplayLinkHtml(quoted);
+      expect(cleanedQuoted, isNot(contains('AXQxNqnS')));
+      expect(cleanedQuoted, contains('OTHER'));
+
+      const direct =
+          "投票 <a href='https://vote.weibo.com/h5/index/index?vote_id=v1'>"
+          '网页链接</a>';
+      expect(stripVoteDisplayLinkHtml(direct), isNot(contains('网页链接')));
+
+      const upper = "投票 <A href='http://t.cn/AXQxNqnS'>网页链接</A>";
+      expect(stripVoteDisplayLinkHtml(upper), isNot(contains('网页链接')));
+
+      expect(
+        isVoteDisplayLink('详情', 'https://example.com/post?vote_id=1'),
+        isFalse,
+      );
+      expect(
+        stripVoteDisplayLinkHtml(
+          "看 <a href='https://example.com/post?vote_id=1'>详情</a>",
+        ),
+        contains('详情'),
+      );
+    });
+
+    test('多选 maximum 显式上限与缺省兜底', () {
+      VoteInfo? parse(Map<String, dynamic> extra) => parseVoteObjectJson({
+        'id': 'v-max',
+        'vote_list': [
+          {'id': '1', 'content': 'A'},
+        ],
+        ...extra,
+      });
+      final explicit = parse({'is_multi_select': 1, 'maximum': 1});
+      expect(explicit, isNotNull);
+      expect(explicit!.maxSelect, 1);
+      expect(explicit.isMultiSelect, isFalse);
+      final missing = parse({'is_multi_select': 1});
+      expect(missing!.maxSelect, 2);
+      expect(missing.isMultiSelect, isTrue);
+      final single = parse({'is_multi_select': 0});
+      expect(single!.maxSelect, 1);
+      expect(single.isMultiSelect, isFalse);
+      final fallbackLimited = parse({
+        'is_multi_select': 1,
+        'maximum': 0,
+        'limited': 3,
+      });
+      expect(fallbackLimited!.maxSelect, 3);
+      expect(fallbackLimited.isMultiSelect, isTrue);
+    });
+
+    test('异常 expire_date 与 part_ratio 不致抛错', () {
+      final vote = parseVoteObjectJson({
+        'id': 'v-bad',
+        'expire_date': 999999999999999,
+        'vote_list': [
+          {'id': '1', 'content': 'A', 'part_ratio': 'NaN'},
+          {'id': '2', 'content': 'B', 'part_ratio': 'Infinity'},
+        ],
+      });
+      expect(vote, isNotNull);
+      expect(vote!.expireAt, isNull);
+      expect(vote.options.every((o) => o.partRatio == 0), isTrue);
+      expect(vote.options.map((o) => o.ratioLabel).toList(), ['0%', '0%']);
+
+      final millis = parseVoteObjectJson({
+        'id': 'v-ms',
+        'expire_date': 1798107947000,
+        'vote_list': [
+          {'id': '1', 'content': 'A'},
+        ],
+      });
+      expect(millis!.expireAt?.millisecondsSinceEpoch, 1798107947000);
+    });
+
+    test('仅 voteId 无 voteInfo 的缓存回读保留 voteId', () {
+      const original = Status(
+        id: 'v-cache',
+        mid: 'v-cache',
+        textHtml: '投票',
+        createdAt: '',
+        source: '',
+        isVote: true,
+        voteId: 'v123',
+      );
+      final cached = Status.from(original.toJson());
+      expect(cached, isNotNull);
+      expect(cached!.isVote, isTrue);
+      expect(cached.voteId, 'v123');
+      expect(cached.voteInfo, isNull);
+
+      final zero = Status.from(
+        json('{"id":"z","text":"投票","is_vote":1,"vote_id":"0"}'),
+      );
+      expect(zero!.isVote, isTrue);
+      expect(zero.voteId, isNull);
+      final nullText = Status.from(
+        json('{"id":"n","text":"投票","is_vote":1,"vote_id":"null"}'),
+      );
+      expect(nullText!.voteId, isNull);
+    });
+  });
+
   group('富文本', () {
     test('链接、表情与实体都还原', () {
       final segments = parseWeiboHtml(

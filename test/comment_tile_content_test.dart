@@ -175,9 +175,18 @@ void main() {
   });
 
   group('楼中楼预览内容标记', () {
-    testWidgets('图片/引用标签放在正文前且不被截断，点击仍进回复页', (tester) async {
+    testWidgets('图片/引用标签放在正文前且不被截断，点图片直接开图、点正文进回复页', (tester) async {
       var opened = 0;
+      var commentLongPressed = 0;
+      final openedPics = <List<Pic>>[];
+      final longPressedPics = <List<Pic>>[];
       final longText = '这是一条很长的楼中楼回复正文，' * 12;
+      final reply = Comment(
+        id: 'r1',
+        user: const User(id: 'u2', name: '仙_姚大仙'),
+        textHtml: '$longText<a href="$_viewImageHref">查看图片</a>',
+        pics: const [_pic],
+      );
       await tester.pumpWidget(
         _host(
           CommentTile(
@@ -187,14 +196,7 @@ void main() {
               textHtml: '主评论正文',
               replyCount: 2,
               replies: [
-                Comment(
-                  id: 'r1',
-                  user: const User(id: 'u2', name: '仙_姚大仙'),
-                  textHtml:
-                      '$longText'
-                      '<a href="$_viewImageHref">查看图片</a>',
-                  pics: const [_pic],
-                ),
+                reply,
                 const Comment(
                   id: 'r2',
                   user: User(id: 'u3', name: '引用回复者'),
@@ -202,13 +204,16 @@ void main() {
                 ),
               ],
             ),
+            onOpenImage: (pics, index) => openedPics.add(pics),
+            onLongPressImage: (pics, index) => longPressedPics.add(pics),
+            onLongPress: () => commentLongPressed++,
             onOpenReplies: () => opened++,
           ),
         ),
       );
       await tester.pump();
 
-      final picTag = find.textContaining('[图片]', findRichText: true);
+      final picTag = find.text('[图片]');
       expect(picTag, findsOneWidget);
       expect(find.textContaining('[引用 1]', findRichText: true), findsOneWidget);
       // 预览不展示引用链，也不重复显示查看图片链接。
@@ -216,26 +221,180 @@ void main() {
       expect(find.textContaining('查看图片', findRichText: true), findsNothing);
 
       // 长正文被截成 3 行时，标签实际仍在可见区域（不是在布局后被省略掉）。
-      final tagRich = tester.widget<RichText>(picTag);
-      final tagRender = tester.renderObject<RenderParagraph>(picTag);
-      expect(tagRender.didExceedMaxLines, isTrue);
-      final plain = tagRich.text.toPlainText();
-      final tagStart = plain.indexOf('[图片]');
-      expect(tagStart, greaterThanOrEqualTo(0));
-      final tagBoxes = tagRender.getBoxesForSelection(
-        TextSelection(baseOffset: tagStart, extentOffset: tagStart + 4),
+      final previewFinder = find.byWidgetPredicate(
+        (widget) =>
+            widget is RichText &&
+            widget.text.toPlainText().contains('这是一条很长的楼中楼回复正文'),
       );
-      expect(tagBoxes, isNotEmpty);
-      expect(
-        tagBoxes.every(
-          (box) => box.top >= -0.1 && box.bottom <= tagRender.size.height + 0.1,
-        ),
-        isTrue,
-      );
+      expect(previewFinder, findsOneWidget);
+      final previewRich = tester.widget<RichText>(previewFinder);
+      final previewRender = tester.renderObject<RenderParagraph>(previewFinder);
+      expect(previewRich.maxLines, 3);
+      expect(previewRender.didExceedMaxLines, isTrue);
+      final richRect = tester.getRect(previewFinder);
+      final tagRect = tester.getRect(picTag);
+      expect(richRect.contains(tagRect.center), isTrue);
+      expect(tagRect.bottom, lessThanOrEqualTo(richRect.bottom + 0.1));
 
+      // 点标签直接开图，不进回复页。
       await tester.tap(picTag);
       await tester.pump();
+      expect(opened, 0);
+      expect(openedPics.length, 1);
+      expect(identical(openedPics.single, reply.pics), isTrue);
+
+      // 长按标签走图片长按，不触发整条评论长按。
+      await tester.longPress(picTag);
+      await tester.pump();
+      expect(longPressedPics.length, 1);
+      expect(identical(longPressedPics.single, reply.pics), isTrue);
+      expect(commentLongPressed, 0);
+
+      // 点正文仍进回复页。
+      await tester.tap(previewFinder);
+      await tester.pump();
       expect(opened, 1);
+    });
+  });
+
+  group('楼中楼预览配图直达', () {
+    testWidgets('「评论配图」链接渲染为查看图片胶囊，点击直接开图不进回复页', (tester) async {
+      final openedPics = <List<Pic>>[];
+      final longPressedPics = <List<Pic>>[];
+      final links = <String>[];
+      var opened = 0;
+      var commentLongPressed = 0;
+      await tester.pumpWidget(
+        _host(
+          CommentTile(
+            comment: const Comment(
+              id: 'c1',
+              user: User(id: 'u1', name: '主评论人'),
+              textHtml: '主评论正文',
+              replyCount: 1,
+              replies: [
+                Comment(
+                  id: 'r1',
+                  user: User(id: 'u2', name: '浴中奇思'),
+                  textHtml:
+                      '看了一下，正经角色) '
+                      '<a href="$_viewImageHref">评论配图</a>',
+                ),
+              ],
+            ),
+            onLink: links.add,
+            onOpenImage: (pics, index) => openedPics.add(pics),
+            onLongPressImage: (pics, index) => longPressedPics.add(pics),
+            onLongPress: () => commentLongPressed++,
+            onOpenReplies: () => opened++,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.textContaining('评论配图', findRichText: true), findsNothing);
+      final pill = find.text('查看图片');
+      expect(pill, findsOneWidget);
+
+      await tester.tap(pill);
+      await tester.pump();
+      expect(openedPics.length, 1);
+      expect(openedPics.single.single.thumb, 'https://wx3.sinaimg.cn/large/abc.jpg');
+      expect(openedPics.single.single.large, 'https://wx3.sinaimg.cn/large/abc.jpg');
+      expect(opened, 0);
+      expect(links, isEmpty);
+
+      await tester.longPress(pill);
+      await tester.pump();
+      expect(longPressedPics.length, 1);
+      expect(commentLongPressed, 0);
+
+      await tester.tap(find.textContaining('正经角色', findRichText: true));
+      await tester.pump();
+      expect(opened, 1);
+      expect(links, isEmpty);
+    });
+
+    testWidgets('长回复末尾的评论配图胶囊提前到可见区，3行截断也能直接点开', (tester) async {
+      final openedPics = <List<Pic>>[];
+      var opened = 0;
+      final longText = '这是一条很长的楼中楼回复正文，' * 12;
+      await tester.pumpWidget(
+        _host(
+          CommentTile(
+            comment: Comment(
+              id: 'c-long-pic',
+              textHtml: '主评论',
+              replyCount: 1,
+              replies: [
+                Comment(
+                  id: 'r-long-pic',
+                  textHtml: '$longText<a href="$_viewImageHref">评论配图</a>',
+                ),
+              ],
+            ),
+            onOpenImage: (pics, index) => openedPics.add(pics),
+            onOpenReplies: () => opened++,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final pill = find.text('查看图片');
+      expect(pill, findsOneWidget);
+      final previewFinder = find.byWidgetPredicate(
+        (widget) =>
+            widget is RichText &&
+            widget.text.toPlainText().contains('这是一条很长的楼中楼回复正文'),
+      );
+      final richRect = tester.getRect(previewFinder);
+      final pillRect = tester.getRect(pill);
+      expect(richRect.contains(pillRect.center), isTrue);
+      expect(pillRect.bottom, lessThanOrEqualTo(richRect.bottom + 0.1));
+
+      await tester.tap(pill);
+      await tester.pump();
+      expect(openedPics.length, 1);
+      expect(opened, 0);
+    });
+
+    testWidgets('桌面端直链「查看图片」也能在预览里直接打开', (tester) async {
+      final openedPics = <List<Pic>>[];
+      var opened = 0;
+      await tester.pumpWidget(
+        _host(
+          CommentTile(
+            comment: const Comment(
+              id: 'c2',
+              textHtml: '主评论',
+              replyCount: 1,
+              replies: [
+                Comment(
+                  id: 'r2',
+                  textHtml:
+                      '看看清楚好不啦 '
+                      '<a href="https://wx2.sinaimg.cn/large/real.jpg">'
+                      '<img/>查看图片</a>',
+                ),
+              ],
+            ),
+            onOpenImage: (pics, index) => openedPics.add(pics),
+            onOpenReplies: () => opened++,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final pill = find.text('查看图片');
+      expect(pill, findsOneWidget);
+      await tester.tap(pill);
+      await tester.pump();
+      expect(openedPics.length, 1);
+      expect(
+        openedPics.single.single.large,
+        'https://wx2.sinaimg.cn/large/real.jpg',
+      );
+      expect(opened, 0);
     });
   });
 

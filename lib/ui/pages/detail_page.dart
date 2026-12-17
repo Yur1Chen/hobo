@@ -55,6 +55,9 @@ class _DetailPageState extends State<DetailPage> {
   String? _error;
   String? _commentsError;
   int _statusRequest = 0;
+
+  /// 投票结果版本：投票页回传后递增，晚到的网页版详情响应不得覆盖新结果。
+  int _voteRevision = 0;
   String _maxId = '';
   int _maxIdType = 0;
   int _page = 1;
@@ -121,7 +124,7 @@ class _DetailPageState extends State<DetailPage> {
       _DetailTab.comment => _loadComments(),
       _DetailTab.like => _loadLikes(),
     };
-    await Future.wait([_loadStatus(), active]);
+    await Future.wait([_loadStatus(forceVote: true), active]);
   }
 
   void _switchTab(_DetailTab tab) {
@@ -282,7 +285,7 @@ class _DetailPageState extends State<DetailPage> {
     _dryLikes = 0;
   }
 
-  Future<void> _loadStatus() async {
+  Future<void> _loadStatus({bool forceVote = false}) async {
     final repo = context.read<Repo>();
     final request = ++_statusRequest;
     final needsFullText = _expandingFullText;
@@ -362,14 +365,39 @@ class _DetailPageState extends State<DetailPage> {
           status = status.copyWith(textHtml: full);
         }
       }
+      if (status != null && status.isVote && status.voteInfo == null) {
+        // 预填只作兜底：优先当前页面上较新的状态（可能含刚投票回传的结果），
+        // 再退回进入页面时带的旧状态，避免刷新把已投结果盖回去。
+        final previous = _status ?? widget.status;
+        if (previous != null &&
+            (previous.voteInfo != null || previous.voteId != null)) {
+          status = status.copyWith(
+            voteId: previous.voteId ?? status.voteId,
+            voteInfo: previous.voteInfo ?? status.voteInfo,
+          );
+        }
+      }
       if (!mounted || request != _statusRequest) return;
-      if (status != null) context.read<Store>().addStatusHistory(status);
+      final resolvedStatus = status;
+      if (resolvedStatus != null) {
+        context.read<Store>().addStatusHistory(resolvedStatus);
+      }
       setState(() {
-        _status = status;
+        _status = resolvedStatus;
         _loading = false;
         _expandingFullText = false;
-        _fullTextFailed = _looksTruncated(status);
+        _fullTextFailed = _looksTruncated(resolvedStatus);
       });
+      if (resolvedStatus != null && resolvedStatus.isVote) {
+        // 预填不代表数据新鲜：投票微博每次都异步回源网页版详情，失败才保留现有数据。
+        unawaited(
+          _enrichVoteInfo(
+            resolvedStatus.id,
+            request,
+            force: forceVote,
+          ),
+        );
+      }
     } on Object catch (e) {
       if (!mounted || request != _statusRequest) return;
       setState(() {
@@ -379,6 +407,84 @@ class _DetailPageState extends State<DetailPage> {
         _fullTextFailed = _looksTruncated(_status);
       });
     }
+  }
+
+  /// 移动端详情先铺出来，再异步补网页版 `vote_object`，不阻塞首屏与刷新。
+  Future<void> _enrichVoteInfo(
+    String statusId,
+    int request, {
+    bool force = false,
+  }) async {
+    final repo = context.read<Repo>();
+    final revision = _voteRevision;
+    try {
+      final desktop = await repo.desktopDetail(statusId, force: force);
+      if (!mounted || request != _statusRequest) return;
+      if (revision != _voteRevision) return;
+      if (desktop == null) return;
+      final latest = _status;
+      if (latest == null || latest.id != statusId) return;
+      final nextVoteId = desktop.voteId ?? latest.voteId;
+      final nextVoteInfo = desktop.voteInfo ?? latest.voteInfo;
+      if (nextVoteId == latest.voteId && nextVoteInfo == latest.voteInfo) {
+        return;
+      }
+      setState(() {
+        _status = latest.copyWith(
+          voteId: nextVoteId,
+          voteInfo: nextVoteInfo,
+        );
+      });
+    } on Object {
+      // 网页版详情失败时保留移动端 isVote 或预填的投票数据，入口仍可走短链解析。
+    }
+  }
+
+  /// 投票页回传最新结果：合并 H5 数据与网页版结构化的截止时间/作者信息。
+  void _applyVoteUpdate(VoteInfo updatedVote) {
+    final current = _status;
+    if (current == null) return;
+    _voteRevision++;
+    final merged = mergeVoteInfo(current.voteInfo, updatedVote);
+    setState(() {
+      _status = current.copyWith(
+        voteId: merged.id.isNotEmpty ? merged.id : current.voteId,
+        voteInfo: merged,
+      );
+    });
+  }
+
+  void _openVoteForStatus(Status? status) {
+    if (status == null) return;
+    final voteId = status.voteId?.isNotEmpty == true
+        ? status.voteId!
+        : status.voteInfo?.id ?? '';
+    openVote(
+      context,
+      voteId,
+      status: status,
+      onVoteChanged: _applyVoteUpdate,
+    );
+  }
+
+  void _handleLink(String url) {
+    handleLink(
+      context,
+      url,
+      status: _status,
+      onVoteChanged: _applyVoteUpdate,
+    );
+  }
+
+  void _updateRepostVote(String id, Status Function(Status current) transform) {
+    if (!mounted) return;
+    final index = _reposts.indexWhere((repost) => repost.id == id);
+    if (index < 0) return;
+    final next = transform(_reposts[index]);
+    if (identical(next, _reposts[index])) return;
+    setState(() {
+      _reposts[index] = next;
+    });
   }
 
   void _retryFullText() {
@@ -756,7 +862,9 @@ class _DetailPageState extends State<DetailPage> {
             showImageActions(context, pics: pics, index: index),
         onVideo: (videos, index) => openVideos(context, videos, index: index),
         onLongPress: () => showHoboCopyDialog(context, statusCopyText(status)),
-        onLink: (url) => handleLink(context, url),
+        onLink: _handleLink,
+        onQuotedLink: (url) => handleLink(context, url),
+        onOpenVote: () => _openVoteForStatus(status),
         onEditHistory: () => openStatusEditHistory(context, status),
         onQuotedEditHistory: (quoted) => openStatusEditHistory(context, quoted),
         onQuotedFullTextLoaded: (full) {
@@ -784,28 +892,6 @@ class _DetailPageState extends State<DetailPage> {
             ),
           ),
         ),
-      if (status.isVote && status.voteId != null) ...[
-        const SizedBox(height: 10),
-        HoboCard(
-          onPressed: () => openVote(context, status.voteId!, status: status),
-          child: Row(
-            children: [
-              GlyphIcon(
-                HoboGlyphs.vote,
-                size: 20,
-                color: scheme.primary,
-              ),
-              const SizedBox(width: 10),
-              const Expanded(child: Text('参与投票')),
-              GlyphIcon(
-                Glyphs.chevronForward,
-                size: 18,
-                color: scheme.onSurfaceVariant,
-              ),
-            ],
-          ),
-        ),
-      ],
       const SizedBox(height: 12),
     ];
 
@@ -1157,6 +1243,12 @@ class _DetailPageState extends State<DetailPage> {
                   onOpen: () =>
                       openStatusById(context, repost.id, repost.mid),
                   onOpenQuoted: (quoted) => openStatus(context, quoted),
+                  onOpenVote: () => openStatusVote(
+                    context,
+                    repost,
+                    onUpdated: (transform) =>
+                        _updateRepostVote(repost.id, transform),
+                  ),
                   onUser: (user) => openUser(context, user),
                   onImage: (pics, index) => openImages(
                     context,

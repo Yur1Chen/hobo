@@ -158,12 +158,90 @@ void openSuperTopicHub(BuildContext context) {
   pushPage(context, const SuperTopicHubPage());
 }
 
-void openVote(BuildContext context, String voteId, {Status? status}) {
-  openDetail(
+void openVote(
+  BuildContext context,
+  String voteId, {
+  Status? status,
+  ValueChanged<VoteInfo>? onVoteChanged,
+}) {
+  openDetail<void>(
     context,
-    VotePage(voteId: voteId, status: status),
+    VotePage(
+      voteId: voteId,
+      status: status,
+      onVoteChanged: onVoteChanged,
+    ),
     selection: voteId,
   );
+}
+
+/// 列表/主页卡片打开投票页，投票结果通过 [onUpdated] 回写对应条目。
+void openStatusVote(
+  BuildContext context,
+  Status status, {
+  required void Function(Status Function(Status current)) onUpdated,
+}) {
+  final voteId = status.voteId?.isNotEmpty == true
+      ? status.voteId!
+      : status.voteInfo?.id ?? '';
+  openVote(
+    context,
+    voteId,
+    status: status,
+    onVoteChanged: (updated) {
+      onUpdated((current) {
+        final merged = mergeVoteInfo(current.voteInfo, updated);
+        return current.copyWith(
+          voteId: merged.id.isNotEmpty ? merged.id : current.voteId,
+          voteInfo: merged,
+        );
+      });
+    },
+  );
+}
+
+/// 信息流/主页卡片只有 `is_vote` 没有投票卡数据时，按需补一次网页版详情。
+/// [attempted] 以 status id → 实例哈希去重：同一对象不重复请求，刷新换新对象可重试。
+void scheduleVoteEnrichment({
+  required BuildContext context,
+  required Status status,
+  required Map<String, int> attempted,
+  required void Function(Status Function(Status current)) onUpdated,
+}) {
+  if (!status.isVote || status.voteInfo != null || status.id.isEmpty) return;
+  final marker = identityHashCode(status);
+  final previousMarker = attempted[status.id];
+  if (previousMarker == marker) return;
+  attempted[status.id] = marker;
+  // 刷新后同样 id 换成了新对象：强制回源，避免 5 分钟缓存继续给旧投票数据。
+  final force = previousMarker != null && previousMarker != marker;
+  WidgetsBinding.instance.addPostFrameCallback((_) async {
+    if (!context.mounted) return;
+    try {
+      final repo = context.read<Repo>();
+      final desktop = await repo.desktopDetail(status.id, force: force);
+      if (!context.mounted) return;
+      if (desktop == null) return;
+      if (desktop.voteInfo == null && desktop.voteId == null) return;
+      onUpdated((current) {
+        final nextVoteId = desktop.voteId ?? current.voteId;
+        final nextVoteInfo = desktop.voteInfo ?? current.voteInfo;
+        if (nextVoteId == current.voteId &&
+            identical(nextVoteInfo, current.voteInfo)) {
+          return current;
+        }
+        final next = current.copyWith(
+          voteId: nextVoteId,
+          voteInfo: nextVoteInfo,
+        );
+        // 只补到 voteId 时对象会换新；更新标记避免下一帧再次触发补齐。
+        attempted[status.id] = identityHashCode(next);
+        return next;
+      });
+    } on Object {
+      // 补不到投票数据就保留「投票」入口标签。
+    }
+  });
 }
 
 Future<void> openWeb(BuildContext context, String url, {String title = '网页'}) {
@@ -353,7 +431,15 @@ Future<void> showCommentActions(
 }
 
 /// 正文里的链接最终该进哪个页面。
-Future<void> handleLink(BuildContext context, String raw) async {
+///
+/// 详情页调用时传入当前 [status] 与 [onVoteChanged]，从正文投票链接进入
+/// 投票页并操作后，结果能同步回详情页的内联投票卡片。
+Future<void> handleLink(
+  BuildContext context,
+  String raw, {
+  Status? status,
+  ValueChanged<VoteInfo>? onVoteChanged,
+}) async {
   var url = raw.trim();
   if (url.isEmpty) return;
   url = unwrapSinaUrl(url) ?? url;
@@ -401,7 +487,12 @@ Future<void> handleLink(BuildContext context, String raw) async {
   }
   final voteId = extractVoteId(resolved);
   if (voteId != null) {
-    openVote(context, voteId);
+    openVote(
+      context,
+      voteId,
+      status: status,
+      onVoteChanged: onVoteChanged,
+    );
     return;
   }
   if (isImageLink(resolved)) {
@@ -419,7 +510,12 @@ Future<void> handleLink(BuildContext context, String raw) async {
     final target = await repo.resolveShortUrl(resolved);
     if (context.mounted) {
       if (target != resolved) {
-        await handleLink(context, target);
+        await handleLink(
+          context,
+          target,
+          status: status,
+          onVoteChanged: onVoteChanged,
+        );
       } else {
         openWeb(context, resolved);
       }

@@ -12,10 +12,18 @@ import '../widgets/remote_image.dart';
 
 /// 投票：选项、比例、投票与取消。
 class VotePage extends StatefulWidget {
-  const VotePage({super.key, required this.voteId, this.status});
+  const VotePage({
+    super.key,
+    required this.voteId,
+    this.status,
+    this.onVoteChanged,
+  });
 
   final String voteId;
   final Status? status;
+
+  /// 投票/取消成功后回传最新投票信息，详情页内联卡片据此即时更新。
+  final ValueChanged<VoteInfo>? onVoteChanged;
 
   @override
   State<VotePage> createState() => _VotePageState();
@@ -102,6 +110,7 @@ class _VotePageState extends State<VotePage> {
         final updated = await repo.uncastVote(vote.id, vote.sk);
         if (!mounted) return;
         setState(() => _vote = updated);
+        widget.onVoteChanged?.call(updated);
         showHoboToast(context, '已取消投票');
       } else {
         if (_selected.isEmpty) {
@@ -115,6 +124,7 @@ class _VotePageState extends State<VotePage> {
         );
         if (!mounted) return;
         setState(() => _vote = updated);
+        widget.onVoteChanged?.call(updated);
         showHoboToast(context, '投票成功');
       }
     } on Object catch (e) {
@@ -272,9 +282,35 @@ class _OptionCard extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
 
+  /// 投票结果底色条；结果态卡片可能处在无界宽度里，先用 Positioned.fill
+  /// 拿到卡片尺寸再按比例收窄，避免 FractionallySizedBox 收到无限宽度约束。
+  static Widget _ratioBar(
+    BuildContext context,
+    double ratio,
+  ) {
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: FractionallySizedBox(
+            widthFactor: ratio == 0 ? 0.0001 : ratio,
+            heightFactor: 1,
+            child: DecoratedBox(
+              decoration: ShapeDecoration(
+                color: context.colorScheme.primary.withValues(alpha: 0.12),
+                shape: AppShape.all(AppCorner.md),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final ratio = option.partRatio.clamp(0.0, 100.0) / 100;
+    final rawRatio = option.partRatio.isFinite ? option.partRatio : 0.0;
+    final ratio = rawRatio.clamp(0.0, 100.0) / 100;
     return GestureDetector(
       onTap: showResult ? null : onTap,
       child: Stack(
@@ -330,29 +366,7 @@ class _OptionCard extends StatelessWidget {
               ],
             ),
           ),
-          if (showResult)
-            Positioned(
-              left: 0,
-              top: 0,
-              bottom: 0,
-              child: IgnorePointer(
-                child: FractionallySizedBox(
-                  widthFactor: ratio == 0 ? 0.0001 : ratio,
-                  child: Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: Container(
-                      decoration: ShapeDecoration(
-                        color: context.colorScheme.primary.withValues(
-                          alpha: 0.12,
-                        ),
-                        shape: AppShape.all(AppCorner.md),
-                      ),
-                      height: double.infinity,
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          if (showResult) _ratioBar(context, ratio),
         ],
       ),
     );

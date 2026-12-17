@@ -432,6 +432,13 @@ class Repo extends ChangeNotifier {
   static const _desktopDetailTtlMs = 5 * 60 * 1000;
   final Map<String, ({DateTime at, Status status})> _desktopDetailCache = {};
 
+  /// 同一 statusId 的进行中请求合并，列表补齐与详情同时打开时不重复打接口。
+  final Map<String, Future<Status?>> _desktopDetailInFlight = {};
+
+  /// 网页版详情缓存代际：投票/取消投票或账号切换时递增，
+  /// 让发起于失效前的慢请求回来后不再把旧状态写回缓存。
+  int _desktopDetailEpoch = 0;
+
   /// 全局本地收藏状态：跨账号与纯本地模式共用，切号与登出都保留。
   final Map<String, bool> localFavoriteIds = {};
   final Map<String, Future<void>> _favoriteSyncChains = {};
@@ -801,6 +808,8 @@ class Repo extends ChangeNotifier {
     settings.clearGroupFeedTab();
     _avatarCacheKey = null;
     _avatarCache = '';
+    _desktopDetailEpoch++;
+    _desktopDetailInFlight.clear();
     _desktopDetailCache.clear();
     _cachedFollowGroups = const [];
     _cachedFollowGroupsAt = 0;
@@ -2072,15 +2081,31 @@ class Repo extends ChangeNotifier {
 
   /// 网页版单条微博详情：给视频页补全 `playback_list` 多清晰度。
   /// 失败返回 null，调用方继续用列表里已有的视频信息。
-  Future<Status?> desktopDetail(String id, {bool force = false}) async {
-    if (id.isEmpty) return null;
-    final cached = _desktopDetailCache[id];
-    if (!force &&
-        cached != null &&
-        DateTime.now().difference(cached.at).inMilliseconds <
-            _desktopDetailTtlMs) {
-      return cached.status;
+  Future<Status?> desktopDetail(String id, {bool force = false}) {
+    if (id.isEmpty) return Future.value(null);
+    if (!force) {
+      final cached = _desktopDetailCache[id];
+      if (cached != null &&
+          DateTime.now().difference(cached.at).inMilliseconds <
+              _desktopDetailTtlMs) {
+        return Future.value(cached.status);
+      }
+      final pending = _desktopDetailInFlight[id];
+      if (pending != null) return pending;
+    } else {
+      // 强制刷新让此前发起、尚未返回的请求失去写回缓存的资格。
+      _desktopDetailEpoch++;
     }
+    final future = _desktopDetailFetch(id);
+    _desktopDetailInFlight[id] = future;
+    return future.whenComplete(() {
+      if (identical(_desktopDetailInFlight[id], future)) {
+        _desktopDetailInFlight.remove(id);
+      }
+    });
+  }
+
+  Future<Status?> _desktopDetailFetch(String id) async {
     final loggedIn = hasSession();
     var warmed = !loggedIn || _desktopXsrf().isNotEmpty;
     String activeCookie;
@@ -2092,6 +2117,7 @@ class Repo extends ChangeNotifier {
       return null;
     }
     final url = Api.url('https://weibo.com/ajax/statuses/show', {'id': id});
+    final epoch = _desktopDetailEpoch;
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         final token = loggedIn ? _desktopXsrf() : '';
@@ -2118,7 +2144,9 @@ class Repo extends ChangeNotifier {
         final status = parsed.favorited == favorited
             ? parsed
             : parsed.copyWith(favorited: favorited);
-        _desktopDetailCache[id] = (at: DateTime.now(), status: status);
+        if (epoch == _desktopDetailEpoch) {
+          _desktopDetailCache[id] = (at: DateTime.now(), status: status);
+        }
         return status;
       } on ApiHttpException catch (e) {
         if (loggedIn && !warmed && (e.code == 400 || e.code == 403)) {
@@ -2373,6 +2401,17 @@ class Repo extends ChangeNotifier {
     return parsed;
   }
 
+  /// 投票/取消成功后，清掉包含这条投票的网页版详情缓存，
+  /// 下次回源或刷新能拿到最新人数与已投选项；同时推进代际拦住进行中的旧请求。
+  void _invalidateDesktopDetailForVote(String voteId) {
+    _desktopDetailEpoch++;
+    _desktopDetailCache.removeWhere(
+      (_, entry) =>
+          entry.status.voteId == voteId ||
+          entry.status.voteInfo?.id == voteId,
+    );
+  }
+
   Future<VoteInfo> castVote(
     String voteId,
     List<String> optionIds,
@@ -2396,6 +2435,7 @@ class Repo extends ChangeNotifier {
         _firstNonEmpty([root.str('msg'), '投票失败 ($code)']),
       );
     }
+    _invalidateDesktopDetailForVote(voteId);
     final vi = root.obj('data')?.obj('vote_info');
     if (vi != null) {
       final parsed = parseVoteInfoJson(voteId, sk, vi);
@@ -2419,6 +2459,7 @@ class Repo extends ChangeNotifier {
         _firstNonEmpty([root.str('msg'), '取消投票失败 ($code)']),
       );
     }
+    _invalidateDesktopDetailForVote(voteId);
     final vi = root.obj('data')?.obj('vote_info');
     if (vi != null) {
       final parsed = parseVoteInfoJson(voteId, sk, vi);

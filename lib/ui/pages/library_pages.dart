@@ -49,6 +49,21 @@ class _FavoritesPageState extends State<FavoritesPage> {
   /// [ _error ] 是刷新第一页失败（此时底下那份是本机镜像）还是翻某一页失败
   /// （此时底下那份是已经拉到的在线收藏）。两种说法不能混。
   bool _refreshFailed = false;
+  final Map<String, int> _voteEnrichAttempted = {};
+
+  void _updateVote(String id, Status Function(Status current) transform) {
+    if (!mounted) return;
+    final index = _items.indexWhere((status) => status.id == id);
+    if (index < 0) return;
+    final next = transform(_items[index]);
+    if (identical(next, _items[index])) return;
+    setState(() {
+      _items = [
+        for (var i = 0; i < _items.length; i++)
+          i == index ? next : _items[i],
+      ];
+    });
+  }
 
   @override
   void initState() {
@@ -179,6 +194,12 @@ class _FavoritesPageState extends State<FavoritesPage> {
               itemBuilder: (context, index) {
                 if (index >= _items.length) return _footer(context);
                 final status = _items[index];
+                scheduleVoteEnrichment(
+                  context: context,
+                  status: status,
+                  attempted: _voteEnrichAttempted,
+                  onUpdated: (transform) => _updateVote(status.id, transform),
+                );
                 return StatusCard(
                   key: ValueKey(
                     status.id.isEmpty ? 'fav-$index' : status.id,
@@ -186,6 +207,12 @@ class _FavoritesPageState extends State<FavoritesPage> {
                   status: status,
                   onOpen: () => openStatus(context, status),
                   onOpenQuoted: (quoted) => openStatus(context, quoted),
+                  onOpenVote: () => openStatusVote(
+                    context,
+                    status,
+                    onUpdated: (transform) =>
+                        _updateVote(status.id, transform),
+                  ),
                   onUser: (user) => openUser(context, user),
                   onLink: (url) => handleLink(context, url),
                   onImage: (pics, i) => openImages(context, pics: pics, index: i),

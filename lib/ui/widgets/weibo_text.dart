@@ -172,7 +172,7 @@ class _WeiboTextState extends State<WeiboText> {
             spans.add(
               WidgetSpan(
                 alignment: PlaceholderAlignment.middle,
-                child: _InlineViewImagePill(
+                child: InlineViewImagePill(
                   label: text.trim(),
                   onTap: tappable ? () => _handleLinkTap(url, text) : null,
                 ),
@@ -273,11 +273,17 @@ class _WeiboTextState extends State<WeiboText> {
 }
 
 /// 转发链与正文中的内联「查看图片」微缩胶囊。
-class _InlineViewImagePill extends StatelessWidget {
-  const _InlineViewImagePill({required this.label, this.onTap});
+class InlineViewImagePill extends StatelessWidget {
+  const InlineViewImagePill({
+    super.key,
+    required this.label,
+    this.onTap,
+    this.onLongPress,
+  });
 
   final String label;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -312,13 +318,14 @@ class _InlineViewImagePill extends StatelessWidget {
         ),
       ),
     );
-    if (onTap == null) return pill;
+    if (onTap == null && onLongPress == null) return pill;
     return Semantics(
       button: true,
       label: label,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
+        onLongPress: onLongPress,
         child: pill,
       ),
     );

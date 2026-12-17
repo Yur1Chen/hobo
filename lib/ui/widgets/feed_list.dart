@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
+import '../routes.dart';
 import 'common.dart';
 import 'image_actions.dart';
 import 'refresh.dart';
@@ -161,7 +162,9 @@ class FeedController extends ChangeNotifier {
     if (id.isEmpty) return;
     final index = items.indexWhere((s) => s.id == id);
     if (index < 0) return;
-    items[index] = transform(items[index]);
+    final next = transform(items[index]);
+    if (identical(next, items[index])) return;
+    items[index] = next;
     _notify();
   }
 
@@ -349,6 +352,7 @@ class _StatusListState extends State<StatusList> {
   bool _dragging = false;
   final Stopwatch _scrollClock = Stopwatch()..start();
   int? _lastNotificationUs;
+  final Map<String, int> _voteEnrichAttempted = {};
 
   ScrollController get _scroll => widget.scrollController ?? (_ownedScroll ??= ScrollController());
 
@@ -382,6 +386,7 @@ class _StatusListState extends State<StatusList> {
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onChanged);
       widget.controller.addListener(_onChanged);
+      _voteEnrichAttempted.clear();
     }
   }
 
@@ -579,6 +584,17 @@ class _StatusListState extends State<StatusList> {
         widget.lastReadBeforeId == status.id;
     final isLast = itemIndex == controller.items.length - 1;
     final moreHandler = widget.onMoreStatus ?? widget.onLongPressStatus;
+    void updateVote(Status Function(Status current) transform) {
+      if (!mounted) return;
+      controller.updateById(status.id, transform);
+    }
+
+    scheduleVoteEnrichment(
+      context: context,
+      status: status,
+      attempted: _voteEnrichAttempted,
+      onUpdated: updateVote,
+    );
     return KeyedSubtree(
       // 按 id 复用 State：刷新后按位置复用会把按压态、图片、动画串到别的微博上。
       key: ValueKey(status.id.isEmpty ? 'i$itemIndex' : status.id),
@@ -595,6 +611,8 @@ class _StatusListState extends State<StatusList> {
                   ? null
                   : () => widget.onOpenStatus!(status),
               onOpenQuoted: widget.onOpenStatus,
+              onOpenVote: () =>
+                  openStatusVote(context, status, onUpdated: updateVote),
               onUser: widget.onOpenUser,
               onImage: widget.onOpenImage,
               onLongPressImage: _longPressImage,

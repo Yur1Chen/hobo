@@ -11,8 +11,11 @@ import 'package:hobo/data/settings.dart';
 import 'package:hobo/data/store.dart';
 import 'package:hobo/ui/localizations.dart';
 import 'package:hobo/ui/pages/detail_page.dart';
+import 'package:hobo/ui/pages/vote_page.dart';
 import 'package:hobo/ui/theme.dart';
+import 'package:hobo/ui/widgets/feed_list.dart';
 import 'package:hobo/ui/widgets/status_card.dart';
+import 'package:hobo/ui/widgets/vote_card.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -55,7 +58,20 @@ class _FakeDetailRepo extends Repo {
   final List<bool> repostForces = [];
   final List<bool> likeForces = [];
   Status detailStatus = _status;
+  int detailCalls = 0;
   Status? cachedDetailStatus;
+  Status? desktopDetailStatus;
+  Object? desktopDetailError;
+  int desktopDetailCalls = 0;
+  Completer<Status?>? desktopDetailCompleter;
+  String? resolvedShortUrl;
+  VoteInfo? fetchedVote;
+  String? fetchedVoteId;
+  VoteInfo? castVoteResult;
+  int castVoteCalls = 0;
+  String? lastCastVoteId;
+  Comment? customComment;
+  Status? customRepost;
   String? fullText;
   final List<String> fullTextIds = [];
   Completer<Status?>? detailCompleter;
@@ -66,9 +82,44 @@ class _FakeDetailRepo extends Repo {
 
   @override
   Future<Status?> detail(String id, {bool force = false}) async {
+    detailCalls++;
     final pending = detailCompleter;
     if (pending != null) return pending.future;
     return detailStatus;
+  }
+
+  @override
+  Future<Status?> desktopDetail(String id, {bool force = false}) async {
+    desktopDetailCalls++;
+    final pending = desktopDetailCompleter;
+    if (pending != null) return pending.future;
+    final error = desktopDetailError;
+    if (error != null) throw error;
+    return desktopDetailStatus;
+  }
+
+  @override
+  Future<String> resolveShortUrl(String url) async => resolvedShortUrl ?? url;
+
+  @override
+  Future<VoteInfo> fetchVote(String voteId, {bool force = false}) async {
+    fetchedVoteId = voteId;
+    final vote = fetchedVote;
+    if (vote == null) throw Exception('没有投票数据');
+    return vote;
+  }
+
+  @override
+  Future<VoteInfo> castVote(
+    String voteId,
+    List<String> optionIds,
+    String sk,
+  ) async {
+    castVoteCalls++;
+    lastCastVoteId = voteId;
+    final result = castVoteResult ?? fetchedVote;
+    if (result == null) throw Exception('没有投票数据');
+    return result;
   }
 
   @override
@@ -126,13 +177,14 @@ class _FakeDetailRepo extends Repo {
         0,
       );
     }
-    return const CommentPage(
+    return CommentPage(
       [
-        Comment(
-          id: 'c1',
-          textHtml: '评论内容',
-          user: User(id: 'u2', name: '评论者'),
-        ),
+        customComment ??
+            const Comment(
+              id: 'c1',
+              textHtml: '评论内容',
+              user: User(id: 'u2', name: '评论者'),
+            ),
       ],
       'cursor-1',
       0,
@@ -153,6 +205,10 @@ class _FakeDetailRepo extends Repo {
       throw Exception('网络波动');
     }
     if (page == 1) {
+      final custom = customRepost;
+      if (custom != null) {
+        return FeedPage([custom], null, hasMore: false);
+      }
       return FeedPage(
         const [
           Status(
@@ -745,6 +801,1021 @@ void main() {
         findsOneWidget,
       );
       expect(find.byType(StatusMediaView), findsOneWidget);
+    });
+
+    testWidgets('投票微博缺投票数据时由网页版详情补齐并展示内联投票卡片', (tester) async {
+      final expireAt = DateTime.now().add(const Duration(days: 6, hours: 2));
+      const author = User(id: 'u1', name: '皮肤科杨希川教授');
+      const mobile = Status(
+        id: '100',
+        mid: '100',
+        textHtml:
+            "口服螺内酯，以下不正确的是？（多选题） <a href='http://t.cn/AXQxNqnS'>网页链接</a>",
+        createdAt: '',
+        source: '',
+        user: author,
+        isVote: true,
+      );
+      final vote = VoteInfo(
+        id: '2026_12263366_-_60e43e',
+        title: '口服螺内酯，以下说法不正确的是？',
+        isMultiSelect: true,
+        maxSelect: 2,
+        partNum: 17,
+        expireAt: expireAt,
+        author: author,
+        options: const [
+          VoteOption(id: '1', title: '可以治疗男性雄激素性脱发'),
+          VoteOption(id: '2', title: '可以治疗女性痤疮'),
+          VoteOption(id: '3', title: '可以治疗女性雄激素性脱发'),
+          VoteOption(id: '4', title: '可以妊娠期使用'),
+        ],
+      );
+      repo.detailStatus = mobile;
+      repo.desktopDetailStatus = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '口服螺内酯，以下不正确的是？（多选题）',
+        createdAt: '',
+        source: '',
+        user: author,
+        isVote: true,
+        voteId: '2026_12263366_-_60e43e',
+        voteInfo: vote,
+      );
+      repo.fetchedVote = vote;
+
+      await tester.pumpWidget(
+        host(
+          const DetailPage(statusId: '100', mid: '100', status: mobile),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(repo.desktopDetailCalls, 1);
+      expect(find.byType(VoteCard), findsOneWidget);
+      // 投票面板嵌在同一张 StatusCard 里，不再单独拆第二张卡。
+      expect(
+        find.ancestor(
+          of: find.byType(VoteCard),
+          matching: find.byType(StatusCard),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('参与投票'), findsNothing);
+      expect(find.text('口服螺内酯，以下说法不正确的是？'), findsOneWidget);
+      expect(find.text('@皮肤科杨希川教授 创建'), findsOneWidget);
+      expect(find.text('可以治疗男性雄激素性脱发'), findsOneWidget);
+      expect(find.text('可以治疗女性痤疮'), findsOneWidget);
+      expect(find.text('17人参与'), findsOneWidget);
+      expect(find.text('还有 6 天结束'), findsOneWidget);
+      // 卡片已展示，正文里的「网页链接」投票短链被过滤掉。
+      expect(
+        find.textContaining('网页链接', findRichText: true),
+        findsNothing,
+      );
+
+      await tester.tap(find.text('可以治疗女性痤疮'));
+      await tester.pumpAndSettle();
+      expect(find.byType(VotePage), findsOneWidget);
+      expect(repo.fetchedVoteId, '2026_12263366_-_60e43e');
+    });
+
+    testWidgets('网页版详情失败时仍显示参与投票入口', (tester) async {
+      const mobile = Status(
+        id: '100',
+        mid: '100',
+        textHtml: "投票 <a href='http://t.cn/AXQxNqnS'>网页链接</a>",
+        createdAt: '',
+        source: '',
+        isVote: true,
+      );
+      repo.detailStatus = mobile;
+      repo.desktopDetailStatus = null;
+
+      await tester.pumpWidget(
+        host(
+          const DetailPage(statusId: '100', mid: '100', status: mobile),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(repo.desktopDetailCalls, 1);
+      expect(find.text('参与投票'), findsOneWidget);
+      expect(find.byType(VoteCard), findsNothing);
+      // 卡片拿不到时保留正文里的投票短链作为兜底入口。
+      expect(
+        find.textContaining('网页链接', findRichText: true),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('无预填时先显示正文与参与投票入口，网页版详情随后补齐内联卡片', (tester) async {
+      const mobile = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '投票正文',
+        createdAt: '',
+        source: '',
+        isVote: true,
+      );
+      final desktopCompleter = Completer<Status?>();
+      repo.detailStatus = mobile;
+      repo.desktopDetailCompleter = desktopCompleter;
+
+      await tester.pumpWidget(
+        host(const DetailPage(statusId: '100', mid: '100')),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      // 网页版详情还挂着：正文与兜底入口已经显示，不卡在整页 loading。
+      expect(
+        find.textContaining('投票正文', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('参与投票'), findsOneWidget);
+      expect(find.byType(VoteCard), findsNothing);
+
+      desktopCompleter.complete(
+        Status(
+          id: '100',
+          mid: '100',
+          textHtml: '投票正文',
+          createdAt: '',
+          source: '',
+          isVote: true,
+          voteId: 'v1',
+          voteInfo: const VoteInfo(
+            id: 'v1',
+            title: '补回来的投票',
+            partNum: 5,
+            options: [VoteOption(id: '1', title: '选项一')],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(VoteCard), findsOneWidget);
+      expect(find.text('补回来的投票'), findsOneWidget);
+      expect(find.text('参与投票'), findsNothing);
+    });
+
+    testWidgets('预填的投票数据在网页版详情失败时不被移动端结果覆盖', (tester) async {
+      const vote = VoteInfo(
+        id: 'v1',
+        title: '预填投票',
+        partNum: 9,
+        options: [VoteOption(id: '1', title: '选项一')],
+      );
+      const prefill = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '投票正文',
+        createdAt: '',
+        source: '',
+        isVote: true,
+        voteId: 'v1',
+        voteInfo: vote,
+      );
+      const mobile = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '投票正文',
+        createdAt: '',
+        source: '',
+        isVote: true,
+      );
+      repo.detailStatus = mobile;
+      repo.desktopDetailError = Exception('网页版失败');
+
+      await tester.pumpWidget(
+        host(const DetailPage(statusId: '100', mid: '100', status: prefill)),
+      );
+      await tester.pumpAndSettle();
+
+      // 预填不代表新鲜：仍会尝试回源，失败才保留预填数据。
+      expect(repo.desktopDetailCalls, 1);
+      expect(find.byType(VoteCard), findsOneWidget);
+      expect(find.text('预填投票'), findsOneWidget);
+      expect(find.text('参与投票'), findsNothing);
+    });
+
+    testWidgets('预填的旧投票数据在网页版详情成功后更新', (tester) async {
+      const oldVote = VoteInfo(
+        id: 'v1',
+        title: '旧标题',
+        partNum: 17,
+        options: [VoteOption(id: '1', title: '选项一')],
+      );
+      const prefill = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '投票正文',
+        createdAt: '',
+        source: '',
+        isVote: true,
+        voteId: 'v1',
+        voteInfo: oldVote,
+      );
+      const mobile = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '投票正文',
+        createdAt: '',
+        source: '',
+        isVote: true,
+      );
+      repo.detailStatus = mobile;
+      repo.desktopDetailStatus = const Status(
+        id: '100',
+        mid: '100',
+        textHtml: '投票正文',
+        createdAt: '',
+        source: '',
+        isVote: true,
+        voteId: 'v1',
+        voteInfo: VoteInfo(
+          id: 'v1',
+          title: '新标题',
+          partNum: 18,
+          options: [VoteOption(id: '1', title: '选项一')],
+        ),
+      );
+
+      await tester.pumpWidget(
+        host(const DetailPage(statusId: '100', mid: '100', status: prefill)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(repo.desktopDetailCalls, 1);
+      expect(find.byType(VoteCard), findsOneWidget);
+      expect(find.text('新标题'), findsOneWidget);
+      expect(find.text('18人参与'), findsOneWidget);
+      expect(find.text('17人参与'), findsNothing);
+    });
+
+    testWidgets('投票页回传结果后详情页内联卡片即时更新', (tester) async {
+      final expireAt = DateTime.now().add(const Duration(days: 6, hours: 2));
+      const author = User(id: 'u1', name: '皮肤科杨希川教授');
+      const mobile = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '投票正文',
+        createdAt: '',
+        source: '',
+        user: author,
+        isVote: true,
+      );
+      final vote = VoteInfo(
+        id: 'v1',
+        title: '投票标题',
+        sk: 'sk',
+        isMultiSelect: true,
+        maxSelect: 2,
+        partNum: 17,
+        expireAt: expireAt,
+        author: author,
+        options: const [
+          VoteOption(id: '1', title: '选项一'),
+          VoteOption(id: '2', title: '选项二'),
+        ],
+      );
+      repo.detailStatus = mobile;
+      repo.desktopDetailStatus = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '投票正文',
+        createdAt: '',
+        source: '',
+        user: author,
+        isVote: true,
+        voteId: 'v1',
+        voteInfo: vote,
+      );
+      repo.fetchedVote = vote;
+      repo.castVoteResult = VoteInfo(
+        id: 'v1',
+        title: '投票标题',
+        sk: 'sk',
+        isMultiSelect: true,
+        maxSelect: 2,
+        partNum: 18,
+        expireAt: expireAt,
+        author: author,
+        parted: true,
+        options: const [
+          VoteOption(id: '1', title: '选项一', partNum: '8', partRatio: 44),
+          VoteOption(
+            id: '2',
+            title: '选项二',
+            partNum: '10',
+            partRatio: 56,
+            selected: true,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        host(const DetailPage(statusId: '100', mid: '100', status: mobile)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('17人参与'), findsOneWidget);
+
+      await tester.tap(find.text('选项二'));
+      await tester.pumpAndSettle();
+      expect(find.byType(VotePage), findsOneWidget);
+
+      await tester.tap(find.text('选项二'));
+      await tester.pump();
+      await tester.tap(
+        find.ancestor(
+          of: find.text('投票'),
+          matching: find.byType(TextButton),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(repo.castVoteCalls, 1);
+      // 已投票结果态：选项显示比例与票数，且不出现无界宽度布局异常。
+      expect(tester.takeException(), isNull);
+      expect(find.text('56% · 10'), findsOneWidget);
+      final bars = find.byType(FractionallySizedBox);
+      expect(bars, findsNWidgets(2));
+      final firstBarWidth = tester.getSize(bars.at(0)).width;
+      final secondBarWidth = tester.getSize(bars.at(1)).width;
+      expect(firstBarWidth, greaterThan(0));
+      expect(secondBarWidth / firstBarWidth, closeTo(56 / 44, 0.08));
+
+      Navigator.of(tester.element(find.byType(VotePage))).pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(VoteCard), findsOneWidget);
+      expect(find.text('18人参与'), findsOneWidget);
+      expect(find.text('56% · 10'), findsOneWidget);
+    });
+
+    testWidgets('投票卡片缺失时正文投票短链仍可进投票页，回传后卡片出现并隐藏链接', (tester) async {
+      const author = User(id: 'u1', name: '皮肤科杨希川教授');
+      final vote = VoteInfo(
+        id: 'v1',
+        title: '投票标题',
+        sk: 'sk',
+        partNum: 17,
+        author: author,
+        options: const [
+          VoteOption(id: '1', title: '选项一'),
+          VoteOption(id: '2', title: '选项二'),
+        ],
+      );
+      const status = Status(
+        id: '100',
+        mid: '100',
+        textHtml: "投票正文 <a href='http://t.cn/AXQxNqnS'>网页链接</a>",
+        createdAt: '',
+        source: '',
+        user: author,
+        isVote: true,
+        voteId: 'v1',
+      );
+      repo.detailStatus = status;
+      repo.desktopDetailStatus = null;
+      repo.resolvedShortUrl =
+          'https://vote.weibo.com/h5/index/index?vote_id=v1';
+      repo.fetchedVote = vote;
+      repo.castVoteResult = VoteInfo(
+        id: 'v1',
+        title: '投票标题',
+        sk: 'sk',
+        partNum: 18,
+        author: author,
+        parted: true,
+        options: const [
+          VoteOption(id: '1', title: '选项一', partNum: '8', partRatio: 44),
+          VoteOption(
+            id: '2',
+            title: '选项二',
+            partNum: '10',
+            partRatio: 56,
+            selected: true,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        host(const DetailPage(statusId: '100', mid: '100', status: status)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('参与投票'), findsOneWidget);
+      expect(
+        find.textContaining('网页链接', findRichText: true),
+        findsOneWidget,
+      );
+
+      await tester.tapOnText(find.textRange.ofSubstring('网页链接'));
+      await tester.pumpAndSettle();
+      expect(find.byType(VotePage), findsOneWidget);
+
+      await tester.tap(find.text('选项二'));
+      await tester.pump();
+      await tester.tap(
+        find.ancestor(
+          of: find.text('投票'),
+          matching: find.byType(TextButton),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Navigator.of(tester.element(find.byType(VotePage))).pop();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(VoteCard), findsOneWidget);
+      expect(find.text('18人参与'), findsOneWidget);
+      expect(
+        find.textContaining('网页链接', findRichText: true),
+        findsNothing,
+      );
+    });
+
+    testWidgets('晚到的网页版投票响应不会覆盖刚投票回传的结果', (tester) async {
+      const author = User(id: 'u1', name: '皮肤科杨希川教授');
+      final desktopCompleter = Completer<Status?>();
+      final vote = VoteInfo(
+        id: 'v1',
+        title: '投票标题',
+        sk: 'sk',
+        partNum: 17,
+        author: author,
+        options: const [
+          VoteOption(id: '1', title: '选项一'),
+          VoteOption(id: '2', title: '选项二'),
+        ],
+      );
+      const mobile = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '投票正文',
+        createdAt: '',
+        source: '',
+        user: author,
+        isVote: true,
+        voteId: 'v1',
+      );
+      repo.detailStatus = mobile;
+      repo.desktopDetailCompleter = desktopCompleter;
+      repo.fetchedVote = vote;
+      repo.castVoteResult = VoteInfo(
+        id: 'v1',
+        title: '投票标题',
+        sk: 'sk',
+        partNum: 18,
+        author: author,
+        parted: true,
+        options: const [
+          VoteOption(id: '1', title: '选项一'),
+          VoteOption(id: '2', title: '选项二', selected: true),
+        ],
+      );
+
+      await tester.pumpWidget(
+        host(const DetailPage(statusId: '100', mid: '100', status: mobile)),
+      );
+      await tester.pump();
+      expect(find.text('参与投票'), findsOneWidget);
+
+      await tester.tap(find.text('参与投票'));
+      await tester.pumpAndSettle();
+      expect(find.byType(VotePage), findsOneWidget);
+      await tester.tap(find.text('选项二'));
+      await tester.pump();
+      await tester.tap(
+        find.ancestor(
+          of: find.text('投票'),
+          matching: find.byType(TextButton),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Navigator.of(tester.element(find.byType(VotePage))).pop();
+      await tester.pumpAndSettle();
+      expect(find.text('18人参与'), findsOneWidget);
+
+      // 投票前发出的网页版响应现在才回来：不得把卡片改回 17 人。
+      desktopCompleter.complete(
+        Status(
+          id: '100',
+          mid: '100',
+          textHtml: '投票正文',
+          createdAt: '',
+          source: '',
+          user: author,
+          isVote: true,
+          voteId: 'v1',
+          voteInfo: vote,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('18人参与'), findsOneWidget);
+      expect(find.text('17人参与'), findsNothing);
+    });
+
+    testWidgets('投票后下拉刷新不会回退到旧预填快照', (tester) async {
+      const oldVote = VoteInfo(
+        id: 'v1',
+        title: '投票标题',
+        sk: 'sk',
+        partNum: 17,
+        options: [VoteOption(id: '1', title: '选项一')],
+      );
+      const prefill = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '投票正文',
+        createdAt: '',
+        source: '',
+        isVote: true,
+        voteId: 'v1',
+        voteInfo: oldVote,
+      );
+      const mobile = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '投票正文',
+        createdAt: '',
+        source: '',
+        isVote: true,
+      );
+      repo.detailStatus = mobile;
+      repo.desktopDetailStatus = null;
+      repo.fetchedVote = oldVote;
+      repo.castVoteResult = const VoteInfo(
+        id: 'v1',
+        title: '投票标题',
+        sk: 'sk',
+        partNum: 18,
+        options: [VoteOption(id: '1', title: '选项一')],
+      );
+
+      await tester.pumpWidget(
+        host(const DetailPage(statusId: '100', mid: '100', status: prefill)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('17人参与'), findsOneWidget);
+
+      await tester.tap(find.text('选项一'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('选项一'));
+      await tester.pump();
+      await tester.tap(
+        find.ancestor(
+          of: find.text('投票'),
+          matching: find.byType(TextButton),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Navigator.of(tester.element(find.byType(VotePage))).pop();
+      await tester.pumpAndSettle();
+      expect(find.text('18人参与'), findsOneWidget);
+
+      final beforeRefresh = repo.detailCalls;
+      await tester.drag(
+        find.byType(CustomScrollView).first,
+        const Offset(0, 220),
+      );
+      await tester.pumpAndSettle();
+      expect(repo.detailCalls, greaterThan(beforeRefresh));
+      expect(find.text('18人参与'), findsOneWidget);
+      expect(find.text('17人参与'), findsNothing);
+    });
+
+    testWidgets('信息流列表卡片按需补投票数据并把投票面板内嵌在卡片里', (tester) async {
+      const author = User(id: 'u1', name: '皮肤科杨希川教授');
+      const mobile = Status(
+        id: '100',
+        mid: '100',
+        textHtml:
+            "你认为以下哪种食物不会加重痘痘？ <a href='http://t.cn/AXQxNqnS'>网页链接</a>",
+        createdAt: '',
+        source: '',
+        user: author,
+        isVote: true,
+      );
+      final vote = VoteInfo(
+        id: 'v1',
+        title: '以下哪种食物不会加重痘痘？',
+        partNum: 171,
+        author: author,
+        options: const [
+          VoteOption(id: '1', title: '煎牛排'),
+          VoteOption(id: '2', title: '重庆火锅'),
+        ],
+      );
+      repo.desktopDetailStatus = Status(
+        id: '100',
+        mid: '100',
+        textHtml: mobile.textHtml,
+        createdAt: '',
+        source: '',
+        user: author,
+        isVote: true,
+        voteId: 'v1',
+        voteInfo: vote,
+      );
+      repo.fetchedVote = vote;
+      final controller = FeedController((cursor, {required force}) async {
+        return const FeedPage([], null, hasMore: false);
+      });
+      addTearDown(controller.dispose);
+      controller.restore(const [mobile], atEnd: true);
+      var openedDetail = 0;
+
+      await tester.pumpWidget(
+        host(
+          StatusList(
+            controller: controller,
+            onOpenStatus: (_) => openedDetail++,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(repo.desktopDetailCalls, 1);
+      expect(find.byType(VoteCard), findsOneWidget);
+      expect(
+        find.ancestor(
+          of: find.byType(VoteCard),
+          matching: find.byType(StatusCard),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('以下哪种食物不会加重痘痘？'), findsOneWidget);
+      expect(find.text('171人参与'), findsOneWidget);
+      expect(find.text('煎牛排'), findsOneWidget);
+      expect(
+        find.textContaining('网页链接', findRichText: true),
+        findsNothing,
+      );
+
+      await tester.tap(find.text('煎牛排'));
+      await tester.pumpAndSettle();
+      expect(find.byType(VotePage), findsOneWidget);
+      expect(openedDetail, 0);
+    });
+
+    testWidgets('信息流补齐只返回 voteId 时只重建一次，不无限请求', (tester) async {
+      const mobile = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '投票',
+        createdAt: '',
+        source: '',
+        isVote: true,
+      );
+      repo.desktopDetailStatus = const Status(
+        id: '100',
+        mid: '100',
+        textHtml: '投票',
+        createdAt: '',
+        source: '',
+        isVote: true,
+        voteId: 'v1',
+      );
+      final controller = FeedController(
+        (cursor, {required force}) async =>
+            const FeedPage([], null, hasMore: false),
+      );
+      addTearDown(controller.dispose);
+      controller.restore(const [mobile], atEnd: true);
+
+      await tester.pumpWidget(host(StatusList(controller: controller)));
+      await tester.pumpAndSettle();
+
+      expect(repo.desktopDetailCalls, 1);
+      expect(controller.items.single.voteId, 'v1');
+      expect(find.byType(VoteCard), findsNothing);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(repo.desktopDetailCalls, 1);
+    });
+
+    testWidgets('信息流补齐请求返回前页面销毁不抛异常', (tester) async {
+      const mobile = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '投票',
+        createdAt: '',
+        source: '',
+        isVote: true,
+      );
+      final completer = Completer<Status?>();
+      repo.desktopDetailCompleter = completer;
+      final controller = FeedController(
+        (cursor, {required force}) async =>
+            const FeedPage([], null, hasMore: false),
+      );
+      addTearDown(controller.dispose);
+      controller.restore(const [mobile], atEnd: true);
+
+      await tester.pumpWidget(host(StatusList(controller: controller)));
+      await tester.pump();
+      await tester.pump();
+      expect(repo.desktopDetailCalls, 1);
+
+      await tester.pumpWidget(const SizedBox());
+      completer.complete(
+        const Status(
+          id: '100',
+          mid: '100',
+          textHtml: '投票',
+          createdAt: '',
+          source: '',
+          isVote: true,
+          voteId: 'v1',
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('信息流卡片兜底投票链接投票后回写卡片并出现投票面板', (tester) async {
+      const author = User(id: 'u1', name: '皮肤科杨希川教授');
+      const mobile = Status(
+        id: '100',
+        mid: '100',
+        textHtml: "投票正文 <a href='http://t.cn/AXQxNqnS'>网页链接</a>",
+        createdAt: '',
+        source: '',
+        user: author,
+        isVote: true,
+      );
+      final vote = VoteInfo(
+        id: 'v1',
+        title: '投票标题',
+        partNum: 17,
+        author: author,
+        options: const [VoteOption(id: '1', title: '选项一')],
+      );
+      repo.desktopDetailStatus = null;
+      repo.resolvedShortUrl =
+          'https://vote.weibo.com/h5/index/index?vote_id=v1';
+      repo.fetchedVote = vote;
+      repo.castVoteResult = const VoteInfo(
+        id: 'v1',
+        title: '投票标题',
+        partNum: 18,
+        options: [VoteOption(id: '1', title: '选项一')],
+      );
+      final controller = FeedController(
+        (cursor, {required force}) async =>
+            const FeedPage([], null, hasMore: false),
+      );
+      addTearDown(controller.dispose);
+      controller.restore(const [mobile], atEnd: true);
+      var openedDetail = 0;
+
+      await tester.pumpWidget(
+        host(
+          StatusList(
+            controller: controller,
+            onOpenStatus: (_) => openedDetail++,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(VoteCard), findsNothing);
+      expect(
+        find.textContaining('网页链接', findRichText: true),
+        findsOneWidget,
+      );
+
+      await tester.tapOnText(find.textRange.ofSubstring('网页链接'));
+      await tester.pumpAndSettle();
+      expect(find.byType(VotePage), findsOneWidget);
+      expect(openedDetail, 0);
+
+      await tester.tap(find.text('选项一'));
+      await tester.pump();
+      await tester.tap(
+        find.ancestor(
+          of: find.text('投票'),
+          matching: find.byType(TextButton),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Navigator.of(tester.element(find.byType(VotePage))).pop();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(VoteCard), findsOneWidget);
+      expect(find.text('18人参与'), findsOneWidget);
+      expect(
+        find.textContaining('网页链接', findRichText: true),
+        findsNothing,
+      );
+    });
+
+    testWidgets('详情页评论区投票链接投票后不会污染主微博投票卡片', (tester) async {
+      final mainVote = VoteInfo(
+        id: 'v1',
+        title: '主投票',
+        partNum: 17,
+        options: const [VoteOption(id: '1', title: '主选项')],
+      );
+      final main = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '主贴正文',
+        createdAt: '',
+        source: '',
+        user: const User(id: 'u1', name: '作者'),
+        isVote: true,
+        voteId: 'v1',
+        voteInfo: mainVote,
+      );
+      repo.detailStatus = main;
+      repo.desktopDetailStatus = main;
+      repo.customComment = const Comment(
+        id: 'c1',
+        textHtml:
+            "<a href='https://vote.weibo.com/h5/index/index?vote_id=v2'>"
+            '投票链接</a>',
+        user: User(id: 'u2', name: '评论者'),
+      );
+      final voteB = VoteInfo(
+        id: 'v2',
+        title: '次投票',
+        partNum: 5,
+        options: const [VoteOption(id: '1', title: '次选项')],
+      );
+      repo.fetchedVote = voteB;
+      repo.castVoteResult = const VoteInfo(
+        id: 'v2',
+        title: '次投票',
+        partNum: 6,
+        options: [VoteOption(id: '1', title: '次选项')],
+      );
+
+      await tester.pumpWidget(
+        host(DetailPage(statusId: '100', mid: '100', status: main)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('主投票'), findsOneWidget);
+      expect(find.text('17人参与'), findsOneWidget);
+
+      await tester.tapOnText(find.textRange.ofSubstring('投票链接'));
+      await tester.pumpAndSettle();
+      expect(find.byType(VotePage), findsOneWidget);
+      await tester.tap(find.text('次选项'));
+      await tester.pump();
+      await tester.tap(
+        find.ancestor(
+          of: find.text('投票'),
+          matching: find.byType(TextButton),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Navigator.of(tester.element(find.byType(VotePage))).pop();
+      await tester.pumpAndSettle();
+
+      expect(repo.lastCastVoteId, 'v2');
+      expect(find.text('主投票'), findsOneWidget);
+      expect(find.text('17人参与'), findsOneWidget);
+      expect(find.text('次投票'), findsNothing);
+    });
+
+    testWidgets('详情页转发列表投票回写转发卡片而不污染主微博', (tester) async {
+      final mainVote = VoteInfo(
+        id: 'v1',
+        title: '主投票',
+        partNum: 17,
+        options: const [VoteOption(id: '1', title: '主选项')],
+      );
+      final main = Status(
+        id: '100',
+        mid: '100',
+        textHtml: '主贴正文',
+        createdAt: '',
+        source: '',
+        user: const User(id: 'u1', name: '作者'),
+        reposts: 1,
+        isVote: true,
+        voteId: 'v1',
+        voteInfo: mainVote,
+      );
+      final repostVote = VoteInfo(
+        id: 'vr',
+        title: '转发投票',
+        partNum: 5,
+        options: const [VoteOption(id: '1', title: '转发选项')],
+      );
+      repo.detailStatus = main;
+      repo.desktopDetailStatus = main;
+      repo.customRepost = Status(
+        id: 'r1',
+        mid: 'r1',
+        textHtml: '转发正文',
+        createdAt: '',
+        source: '',
+        user: const User(id: 'u3', name: '转发者'),
+        isVote: true,
+        voteId: 'vr',
+        voteInfo: repostVote,
+      );
+      repo.fetchedVote = repostVote;
+      repo.castVoteResult = const VoteInfo(
+        id: 'vr',
+        title: '转发投票',
+        partNum: 6,
+        options: [VoteOption(id: '1', title: '转发选项')],
+      );
+
+      await tester.pumpWidget(
+        host(DetailPage(statusId: '100', mid: '100', status: main)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('转发 1'));
+      await tester.pumpAndSettle();
+      expect(find.text('转发投票'), findsOneWidget);
+      expect(find.text('5人参与'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('转发选项'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('转发选项'));
+      await tester.pumpAndSettle();
+      expect(find.byType(VotePage), findsOneWidget);
+      await tester.tap(find.text('转发选项'));
+      await tester.pump();
+      await tester.tap(
+        find.ancestor(
+          of: find.text('投票'),
+          matching: find.byType(TextButton),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Navigator.of(tester.element(find.byType(VotePage))).pop();
+      await tester.pumpAndSettle();
+
+      expect(find.text('主投票'), findsOneWidget);
+      expect(find.text('17人参与'), findsOneWidget);
+      expect(find.text('转发投票'), findsOneWidget);
+      expect(find.text('6人参与'), findsOneWidget);
+    });
+
+    testWidgets('VoteCard 跨过截止时间自动切换为已结束并展示结果', (tester) async {
+      var now = DateTime(2026, 12, 24, 18, 25, 0);
+      final vote = VoteInfo(
+        id: 'v-expire',
+        title: '到点投票',
+        expireAt: DateTime(2026, 12, 24, 18, 25, 47),
+        partNum: 3,
+        options: const [
+          VoteOption(id: '1', title: '选项一', partNum: '2', partRatio: 60),
+        ],
+      );
+      await tester.pumpWidget(
+        host(
+          Center(
+            child: SizedBox(
+              width: 320,
+              child: VoteCard(vote: vote, clock: () => now),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('即将结束'), findsOneWidget);
+      expect(find.text('60% · 2'), findsNothing);
+
+      now = DateTime(2026, 12, 24, 18, 25, 48);
+      await tester.pump(const Duration(seconds: 48));
+      expect(find.text('投票已结束'), findsOneWidget);
+      expect(find.text('60% · 2'), findsOneWidget);
+    });
+
+    testWidgets('VoteCard 小时刻度切换与恢复前台时重算', (tester) async {
+      var now = DateTime(2026, 12, 24, 18, 0, 0);
+      final vote = VoteInfo(
+        id: 'v-tick',
+        title: '刻度投票',
+        expireAt: DateTime(2026, 12, 24, 19, 0, 30),
+        partNum: 1,
+        options: const [VoteOption(id: '1', title: '选项一')],
+      );
+      await tester.pumpWidget(
+        host(
+          Center(
+            child: SizedBox(
+              width: 320,
+              child: VoteCard(vote: vote, clock: () => now),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('还有 1 小时结束'), findsOneWidget);
+
+      now = DateTime(2026, 12, 24, 18, 0, 31);
+      await tester.pump(const Duration(seconds: 31));
+      expect(find.text('还有 59 分钟结束'), findsOneWidget);
+
+      now = DateTime(2026, 12, 24, 19, 0, 31);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(find.text('投票已结束'), findsOneWidget);
     });
 
     testWidgets('长微博推入详情路由时由 ArrivalHold 等全文就位后再滑出', (tester) async {

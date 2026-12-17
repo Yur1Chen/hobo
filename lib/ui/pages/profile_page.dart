@@ -80,6 +80,7 @@ class _ProfilePageState extends State<ProfilePage>
   bool _restoringScroll = false;
   double _swipeDx = 0;
   double _swipeFrom = 0;
+  final Map<String, int> _voteEnrichAttempted = {};
 
   /// 「我」这一栏和底栏共用外壳的显隐；push 进来的主页只管自己。
   bool get _isTab => !widget.showBack;
@@ -763,6 +764,17 @@ class _ProfilePageState extends State<ProfilePage>
   }
 
   Widget _statusCard(FeedController controller, Status status) {
+    void updateVote(Status Function(Status current) transform) {
+      if (!mounted) return;
+      controller.updateById(status.id, transform);
+    }
+
+    scheduleVoteEnrichment(
+      context: context,
+      status: status,
+      attempted: _voteEnrichAttempted,
+      onUpdated: updateVote,
+    );
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       key: ValueKey(status.id.isEmpty ? status.mid : status.id),
@@ -770,6 +782,8 @@ class _ProfilePageState extends State<ProfilePage>
         status: status,
         onOpen: () => _openStatus(status),
         onOpenQuoted: _openStatus,
+        onOpenVote: () =>
+            openStatusVote(context, status, onUpdated: updateVote),
         onUser: _openUser,
         onImage: (pics, index) => openImages(
           context,

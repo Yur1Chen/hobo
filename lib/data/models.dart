@@ -579,7 +579,8 @@ class VoteOption {
 
   /// 保留一位小数，整数比例不带 `.0`。
   String get ratioLabel {
-    final tenths = (partRatio * 10).round();
+    final safe = partRatio.isFinite ? partRatio : 0.0;
+    final tenths = (safe * 10).round();
     return tenths % 10 == 0
         ? '${tenths ~/ 10}%'
         : '${tenths ~/ 10}.${tenths % 10}%';
@@ -595,6 +596,7 @@ class VoteInfo {
     this.isMultiSelect = false,
     this.maxSelect = 1,
     this.endTimeStr = '',
+    this.expireAt,
     this.partNum = 0,
     this.parted = false,
     this.options = const [],
@@ -608,12 +610,22 @@ class VoteInfo {
   final bool isMultiSelect;
   final int maxSelect;
   final String endTimeStr;
+
+  /// 网页版详情 `vote_object.expire_date` 对应的截止时间。
+  /// 投票 H5 页只给 `end_time_str` 文案时为空。
+  final DateTime? expireAt;
   final int partNum;
   final bool parted;
   final List<VoteOption> options;
   final User? author;
 
-  bool get isExpired => status == 0;
+  bool isExpiredAt(DateTime now) {
+    if (status == 0) return true;
+    final end = expireAt;
+    return end != null && !end.isAfter(now);
+  }
+
+  bool get isExpired => isExpiredAt(DateTime.now());
 
   /// 接口的截止文案自带「截止时间」前缀；其它形式原样展示。
   String get deadlineLabel {
@@ -624,7 +636,98 @@ class VoteInfo {
     return text;
   }
 
+  /// 剩余时间文案（Share 风格「还有 N 天结束」）；
+  /// 没有结构化截止时间时退回接口文案。
+  String remainingLabelAt(DateTime now) {
+    if (isExpiredAt(now)) return '投票已结束';
+    final end = expireAt;
+    if (end == null) return deadlineLabel;
+    final remaining = end.difference(now);
+    if (remaining.inDays >= 1) return '还有 ${remaining.inDays} 天结束';
+    if (remaining.inHours >= 1) return '还有 ${remaining.inHours} 小时结束';
+    if (remaining.inMinutes >= 1) return '还有 ${remaining.inMinutes} 分钟结束';
+    return '即将结束';
+  }
+
   bool get hasVoted => parted || options.any((o) => o.selected);
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'content': title,
+    'user_id': author?.id ?? '',
+    'user_nick': author?.name ?? '',
+    'part_info': partNum,
+    'expire_date': expireAt == null
+        ? 0
+        : expireAt!.millisecondsSinceEpoch ~/ 1000,
+    'state': status,
+    'is_multi_select': isMultiSelect ? 1 : 0,
+    'maximum': maxSelect,
+    'parted': parted ? 1 : 0,
+    'vote_list': [
+      for (final option in options)
+        {
+          'id': option.id,
+          'content': option.title,
+          'pic': option.pic,
+          'part_num': option.partNum,
+          'part_ratio': option.partRatio / 100,
+          'selected': option.selected ? 1 : 0,
+        },
+    ],
+  };
+}
+
+/// 合并投票页回传的 H5 结果与网页版结构化的截止时间/作者信息。
+VoteInfo mergeVoteInfo(VoteInfo? existing, VoteInfo updated) {
+  if (existing == null) return updated;
+  return VoteInfo(
+    id: updated.id.isNotEmpty ? updated.id : existing.id,
+    title: updated.title.isNotEmpty ? updated.title : existing.title,
+    sk: updated.sk.isNotEmpty ? updated.sk : existing.sk,
+    status: updated.status,
+    isMultiSelect: updated.isMultiSelect,
+    maxSelect: updated.maxSelect,
+    endTimeStr: updated.endTimeStr.isNotEmpty
+        ? updated.endTimeStr
+        : existing.endTimeStr,
+    expireAt: updated.expireAt ?? existing.expireAt,
+    partNum: updated.partNum,
+    parted: updated.parted,
+    options: updated.options,
+    author: updated.author ?? existing.author,
+  );
+}
+
+/// 投票微博正文末尾的「网页链接」/投票链接是否属于已经内联展示的投票卡片。
+bool isVoteDisplayLink(String text, String url) {
+  final label = text.trim();
+  final raw = url.trim();
+  final resolved = unwrapSinaUrl(raw) ?? raw;
+  final uri = Uri.tryParse(resolved);
+  final host = uri?.host.toLowerCase() ?? '';
+  final isVoteHost =
+      host == 'vote.weibo.com' ||
+      host == 'vote.weibo.cn' ||
+      (host == 'm.weibo.cn' && (uri?.path.toLowerCase().contains('vote') ?? false));
+  final id = extractVoteId(resolved) ?? extractVoteId(raw);
+  if (id != null) {
+    return isVoteHost ||
+        raw.toLowerCase().contains('vote.weibo') ||
+        label == '网页链接' ||
+        label == '投票';
+  }
+  if (!isWeiboShortLink(resolved)) return false;
+  return label == '网页链接' || label == '投票';
+}
+
+/// 投票卡片已在正文内展示时，过滤掉正文顶层（`//@` 引用链之前）最后一条
+/// 投票短链；被引用内容里的普通链接与前面的正常链接保持不动。
+String stripVoteDisplayLinkHtml(String html) {
+  final quoteAt = html.indexOf('//@');
+  final head = quoteAt < 0 ? html : html.substring(0, quoteAt);
+  final tail = quoteAt < 0 ? '' : html.substring(quoteAt);
+  return stripLastWeiboLinkHtml(head, isVoteDisplayLink) + tail;
 }
 
 String? extractVoteId(String? text) {
@@ -652,6 +755,82 @@ String? extractVoteIdFromUrlStruct(List<dynamic>? arr) {
     }
   }
   return null;
+}
+
+/// 网页版详情 `page_info.card_info.vote_object` → 投票信息。
+///
+/// 网页版单条微博详情把完整投票卡放在 `vote_object` 里（标题、作者、选项、
+/// 参与人数、截止时间），而移动端详情只给 `is_vote` 与正文短链；也用于恢复
+/// [VoteInfo.toJson] 写进微博缓存的 `vote_info`。
+///
+/// `expire_date` 兼容秒级与误给的毫秒级时间戳，超出范围或非法时返回空，
+/// 不让脏数据把整个 `Status.from` 打断。
+DateTime? _voteExpireAt(Object? raw) {
+  final value = jIntOrNull(raw);
+  if (value == null || value <= 0) return null;
+  final seconds = value > 99999999999 ? value ~/ 1000 : value;
+  if (seconds <= 0 || seconds > 253402300799) return null;
+  try {
+    return DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
+  } on Object {
+    return null;
+  }
+}
+
+VoteInfo? parseVoteObjectJson(
+  Map<String, dynamic>? o, {
+  String fallbackId = '',
+}) {
+  if (o == null) return null;
+  final id = firstNonEmpty([o.str('id'), fallbackId]);
+  if (id.isEmpty) return null;
+  final options = <VoteOption>[];
+  final optArr = o.arr('vote_list') ?? o.arr('option_list');
+  if (optArr != null) {
+    for (final item in optArr) {
+      final opt = jObj(item);
+      if (opt == null) continue;
+      final rawRatio = opt.dbl('part_ratio');
+      final ratio = rawRatio != null && rawRatio.isFinite ? rawRatio : 0.0;
+      final normalized = ratio >= 0 && ratio <= 1 ? ratio * 100 : ratio;
+      options.add(
+        VoteOption(
+          id: opt.str('id'),
+          title: firstNonEmpty([opt.str('content'), opt.str('title')]),
+          pic: opt.str('pic'),
+          partNum: opt.str('part_num'),
+          partRatio: normalized,
+          selected: opt.intOf('selected') > 0,
+        ),
+      );
+    }
+  }
+  final expireAt = _voteExpireAt(o.opt('expire_date'));
+  final multi = o.intOf('is_multi_select') > 0;
+  final maxRaw = jIntOrNull(o.opt('maximum'));
+  final limitedRaw = jIntOrNull(o.opt('limited'));
+  final declaredMax = maxRaw != null && maxRaw >= 1
+      ? maxRaw
+      : (limitedRaw != null && limitedRaw >= 1 ? limitedRaw : null);
+  final maxSelect = declaredMax ?? (multi ? 2 : 1);
+  final isMulti = maxSelect > 1;
+  final userNick = o.str('user_nick').trim();
+  return VoteInfo(
+    id: id,
+    title: firstNonEmpty([o.str('content'), o.str('title')]),
+    sk: '',
+    status: o.intOf('state', o.intOf('status', 1)),
+    isMultiSelect: isMulti,
+    maxSelect: maxSelect,
+    endTimeStr: '',
+    expireAt: expireAt,
+    partNum: o.intOf('part_info', o.intOf('part_num')),
+    parted: o.intOf('parted') > 0,
+    options: options,
+    author: userNick.isEmpty
+        ? null
+        : User(id: o.str('user_id'), name: userNick),
+  );
 }
 
 VoteInfo parseVoteInfoJson(
@@ -682,7 +861,8 @@ VoteInfo parseVoteInfoJson(
     for (final item in optArr) {
       final opt = jObj(item);
       if (opt == null) continue;
-      final ratio = opt.dbl('part_ratio') ?? 0;
+      final rawRatio = opt.dbl('part_ratio');
+      final ratio = rawRatio != null && rawRatio.isFinite ? rawRatio : 0.0;
       final normalized = ratio >= 0 && ratio <= 1 ? ratio * 100 : ratio;
       options.add(
         VoteOption(
@@ -807,6 +987,7 @@ class Status {
     this.edited = false,
     this.isVote = false,
     this.voteId,
+    this.voteInfo,
     this.visibility,
     this.isLongText = false,
   });
@@ -832,6 +1013,10 @@ class Status {
   final bool edited;
   final bool isVote;
   final String? voteId;
+
+  /// 投票卡片数据：网页版详情从 `card_info.vote_object` 解析得到；
+  /// 移动端接口只有 `is_vote` 时为空，由详情页再补网页版数据。
+  final VoteInfo? voteInfo;
   final StatusVisibility? visibility;
 
   /// 接口的长微博标记。注意：详情接口返回完整正文时也可能为 true，
@@ -880,6 +1065,8 @@ class Status {
     User? user,
     Status? retweeted,
     bool? isLongText,
+    String? voteId,
+    VoteInfo? voteInfo,
   }) {
     return Status(
       id: id,
@@ -900,7 +1087,8 @@ class Status {
       editCount: editCount,
       edited: edited,
       isVote: isVote,
-      voteId: voteId,
+      voteId: voteId ?? this.voteId,
+      voteInfo: voteInfo ?? this.voteInfo,
       visibility: visibility,
       isLongText: isLongText ?? this.isLongText,
     );
@@ -949,6 +1137,7 @@ class Status {
       if (isEdited) 'edited': true,
       'is_vote': isVote ? 1 : 0,
       'vote_id': voteId,
+      if (voteInfo != null) 'vote_info': voteInfo!.toJson(),
       if (isLongText) 'isLongText': true,
     };
   }
@@ -1006,12 +1195,24 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
   }
   voteId ??= extractVoteIdFromUrlStruct(o.arr('url_struct'));
   voteId ??= extractVoteId(o.str('text'));
+  final cachedVoteId = o.str('vote_id').trim();
+  if (cachedVoteId.isNotEmpty &&
+      cachedVoteId != '0' &&
+      cachedVoteId.toLowerCase() != 'null') {
+    voteId ??= cachedVoteId;
+  }
+  final voteInfo = parseVoteObjectJson(
+    page?.obj('card_info')?.obj('vote_object') ?? o.obj('vote_info'),
+    fallbackId: voteId ?? '',
+  );
+  voteId ??= voteInfo?.id;
 
   final isVote =
       o.intOf('is_vote') == 1 ||
       page?.str('object_type') == 'hudongvote' ||
       page?.str('type') == '23' ||
-      voteId != null;
+      voteId != null ||
+      voteInfo != null;
 
   final editCount = o.intOf('edit_count', o.intOf('editCount'));
   final editAt = firstNonEmpty([o.str('edit_at'), o.str('editAt')]).trim();
@@ -1042,6 +1243,7 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
     edited: edited,
     isVote: isVote,
     voteId: voteId,
+    voteInfo: voteInfo,
     visibility: parseStatusVisibility(o),
     isLongText: o.boolean('isLongText') || o.boolean('is_long_text'),
   );

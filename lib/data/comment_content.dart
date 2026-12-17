@@ -5,6 +5,7 @@
 library;
 
 import 'html_text.dart';
+import 'links.dart';
 import 'models.dart';
 import 'repost_chain.dart';
 
@@ -34,26 +35,49 @@ class ParsedCommentContent {
   String get quoteSummary => quotedHopsSummary(quotedHops);
 }
 
-/// 楼中楼预览需要的最小信息：纯文本正文 + 内容类型标记。
+/// 楼中楼预览需要的最小信息：正文片段、纯文本 + 内容类型标记。
 class CommentPreviewContent {
   const CommentPreviewContent({
-    required this.text,
+    required this.segments,
     required this.hasPics,
     required this.quoteCount,
   });
 
-  final String text;
+  /// 当前回复者自己的正文片段（保留链接，供预览识别可点开的配图链接）。
+  final List<WeiboSegment> segments;
+
   final bool hasPics;
   final int quoteCount;
 
   bool get hasQuote => quoteCount > 0;
+
+  /// 纯文本形式（含链接文字），兼容只关心文本的调用方与测试。
+  String get text => _segmentsPlainText(segments);
+}
+
+/// 楼中楼回复正文里的图片链接 → 单张配图。
+///
+/// 微博对图片回复常不给结构化 `pic`，只在正文里塞一条「评论配图 / 查看图片」
+/// 链接：m.weibo.cn 的口径是 `sinaurl` 包着图片直链，桌面端口径是直链本身。
+/// 仅当文案属于这类链接且解开后确实是图片直链时返回，普通链接不受影响。
+bool _isCommentImageLinkLabel(String text) {
+  final label = text.trim();
+  return isViewImageLink(label) || label == '评论配图';
+}
+
+Pic? commentImageLinkPic(WeiboLinkSegment segment) {
+  if (!_isCommentImageLinkLabel(segment.text)) return null;
+  final raw = segment.url.trim();
+  final resolved = normalizeMediaUrl(unwrapSinaUrl(raw) ?? raw);
+  if (!isImageLink(resolved)) return null;
+  return Pic(thumb: resolved, large: resolved);
 }
 
 /// 拆解一条评论的展示内容。
 ///
 /// 复用 [parseRepostChain] 的 `//@` 拆层规则（已有按 HTML 的缓存）；当评论本身
-/// 有配图时，只剥离当前评论者自己正文里的「查看图片 / 查看大图 / 查看原图」
-/// 链接及其紧邻空白，被引用的评论内容保持原样。
+/// 有配图时，只剥离当前评论者自己正文里的「查看图片 / 查看大图 / 查看原图 /
+/// 评论配图」链接及其紧邻空白，被引用的评论内容保持原样。
 ParsedCommentContent parseCommentContent(Comment comment) {
   final chain = parseRepostChain(comment.textHtml);
   final hasPics = comment.pics.isNotEmpty;
@@ -71,7 +95,9 @@ ParsedCommentContent parseCommentContent(Comment comment) {
 CommentPreviewContent commentPreviewContent(Comment comment) {
   final parsed = parseCommentContent(comment);
   return CommentPreviewContent(
-    text: _segmentsPlainText(parsed.leadSegments),
+    segments: List<WeiboSegment>.unmodifiable(
+      _normalizePreviewSegments(parsed.leadSegments),
+    ),
     hasPics: parsed.hasPics,
     quoteCount: parsed.quotedHops.length,
   );
@@ -102,7 +128,8 @@ List<WeiboSegment> _stripViewImageLinks(List<WeiboSegment> segments) {
   var removed = false;
   var trimNextLeading = false;
   for (final segment in segments) {
-    if (segment is WeiboLinkSegment && isViewImageLink(segment.text)) {
+    if (segment is WeiboLinkSegment &&
+        _isCommentImageLinkLabel(segment.text)) {
       removed = true;
       if (out.isNotEmpty && out.last is WeiboTextSegment) {
         final trimmed = (out.last as WeiboTextSegment).text.trimRight();
@@ -131,6 +158,39 @@ List<WeiboSegment> _stripViewImageLinks(List<WeiboSegment> segments) {
   }
   if (!removed) return segments;
   return List<WeiboSegment>.unmodifiable(_trimSegmentEdges(out));
+}
+
+/// 预览片段与纯文本保持同一套空白规则：行尾空白与 3 个以上连续换行会被收敛，
+/// 避免多 `<br>` 把 3 行预览占满、把后文和配图胶囊挤掉；同时裁掉首尾空白。
+List<WeiboSegment> _normalizePreviewSegments(List<WeiboSegment> segments) {
+  // 先合并相邻文本段：空锚点/无 alt 图片会切出多段文本，跨段连续换行
+  // 不合并就逃过折叠，和 `preview.text` 不一致。
+  final merged = <WeiboSegment>[];
+  for (final segment in segments) {
+    if (segment is WeiboTextSegment) {
+      if (merged.isNotEmpty && merged.last is WeiboTextSegment) {
+        final previous = merged.removeLast() as WeiboTextSegment;
+        merged.add(WeiboTextSegment(previous.text + segment.text));
+      } else {
+        merged.add(segment);
+      }
+    } else {
+      merged.add(segment);
+    }
+  }
+  final out = <WeiboSegment>[];
+  for (final segment in merged) {
+    if (segment is WeiboTextSegment) {
+      final text = segment.text
+          .replaceAll(RegExp(r'[ \t]+\n'), '\n')
+          .replaceAll(RegExp(r'\n{3,}'), '\n\n');
+      if (text.isEmpty) continue;
+      out.add(WeiboTextSegment(text));
+    } else {
+      out.add(segment);
+    }
+  }
+  return _trimSegmentEdges(out);
 }
 
 List<WeiboSegment> _trimSegmentEdges(List<WeiboSegment> segments) {

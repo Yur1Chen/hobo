@@ -38,6 +38,20 @@ void main() {
       expect(_hasLink(parsed.leadSegments, '查看图片'), isFalse);
     });
 
+    test('有配图时也剥离当前评论里的评论配图链接', () {
+      const comment = Comment(
+        id: 'c1b',
+        textHtml:
+            '正文'
+            '<a href="$_viewImageHref">评论配图</a>',
+        pics: [_pic],
+      );
+      final parsed = parseCommentContent(comment);
+      expect(parsed.hasPics, isTrue);
+      expect(_textOf(parsed.leadSegments), '正文');
+      expect(_hasLink(parsed.leadSegments, '评论配图'), isFalse);
+    });
+
     test('无配图时保留查看图片链接', () {
       const comment = Comment(
         id: 'c2',
@@ -210,6 +224,29 @@ void main() {
       expect(preview.quoteCount, 1);
     });
 
+    test('预览片段与纯文本一样收敛多余换行与行尾空格', () {
+      const reply = Comment(
+        id: 'r3',
+        textHtml: '第一行   <br><br><br><br>第二行',
+      );
+      final preview = commentPreviewContent(reply);
+      expect(preview.text, '第一行\n\n第二行');
+      final textSegment = preview.segments.whereType<WeiboTextSegment>().single;
+      expect(textSegment.text, '第一行\n\n第二行');
+    });
+
+    test('跨空锚点切出的相邻文本片段也会合并后再折叠换行', () {
+      const reply = Comment(
+        id: 'r3b',
+        textHtml:
+            'a<br><a href="https://example.com"></a><br><br><br>b',
+      );
+      final preview = commentPreviewContent(reply);
+      expect(preview.text, 'a\n\nb');
+      final textSegment = preview.segments.whereType<WeiboTextSegment>().single;
+      expect(textSegment.text, 'a\n\nb');
+    });
+
     test('纯图片回复的正文可以清空', () {
       const reply = Comment(
         id: 'r2',
@@ -220,6 +257,84 @@ void main() {
       expect(preview.text, isEmpty);
       expect(preview.hasPics, isTrue);
       expect(preview.hasQuote, isFalse);
+    });
+  });
+
+  group('楼中楼预览配图链接', () {
+    test('识别 sinaurl 包着的评论配图与桌面端直链查看图片', () {
+      final fromSinaUrl = commentImageLinkPic(
+        const WeiboLinkSegment(text: '评论配图', url: _viewImageHref),
+      );
+      expect(fromSinaUrl, isNotNull);
+      expect(fromSinaUrl!.large, 'https://wx3.sinaimg.cn/large/abc.jpg');
+      expect(fromSinaUrl.thumb, 'https://wx3.sinaimg.cn/large/abc.jpg');
+
+      final direct = commentImageLinkPic(
+        const WeiboLinkSegment(
+          text: '查看图片',
+          url: 'https://wx2.sinaimg.cn/large/direct.jpg',
+        ),
+      );
+      expect(direct, isNotNull);
+      expect(direct!.large, 'https://wx2.sinaimg.cn/large/direct.jpg');
+
+      expect(
+        commentImageLinkPic(
+          const WeiboLinkSegment(text: '普通链接', url: _viewImageHref),
+        ),
+        isNull,
+      );
+      expect(
+        commentImageLinkPic(
+          const WeiboLinkSegment(
+            text: '评论配图',
+            url: 'https://example.com/post',
+          ),
+        ),
+        isNull,
+      );
+    });
+
+    test('协议相对补全、微博系 http 升级，第三方域名保留协议', () {
+      expect(
+        commentImageLinkPic(
+          const WeiboLinkSegment(
+            text: '评论配图',
+            url: '//wx3.sinaimg.cn/large/a.jpg',
+          ),
+        )?.large,
+        'https://wx3.sinaimg.cn/large/a.jpg',
+      );
+      expect(
+        commentImageLinkPic(
+          const WeiboLinkSegment(
+            text: '评论配图',
+            url: 'http://wx3.sinaimg.cn/large/b.jpg',
+          ),
+        )?.large,
+        'https://wx3.sinaimg.cn/large/b.jpg',
+      );
+      expect(
+        commentImageLinkPic(
+          const WeiboLinkSegment(
+            text: '查看图片',
+            url: 'http://example.com/pic.jpg',
+          ),
+        )?.large,
+        'http://example.com/pic.jpg',
+      );
+    });
+
+    test('预览保留链接片段，识别出可直达的图片地址', () {
+      const reply = Comment(
+        id: 'r1',
+        textHtml: '看看<a href="$_viewImageHref">评论配图</a>',
+      );
+      final preview = commentPreviewContent(reply);
+      expect(preview.hasPics, isFalse);
+      expect(preview.text, '看看评论配图');
+      final link = preview.segments.whereType<WeiboLinkSegment>().single;
+      expect(commentImageLinkPic(link)?.large, 'https://wx3.sinaimg.cn/large/abc.jpg');
     });
   });
 }

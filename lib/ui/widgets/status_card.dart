@@ -15,6 +15,7 @@ import '../theme.dart';
 import 'common.dart';
 import 'glyphs.dart';
 import 'remote_image.dart';
+import 'vote_card.dart';
 import 'weibo_text.dart';
 
 /// 信息流列表态默认露出的有效中间转发层数（其余折叠，点击原地展开）。
@@ -108,12 +109,14 @@ class StatusCard extends StatelessWidget {
     this.onVideo,
     this.onLongPress,
     this.onLink,
+    this.onQuotedLink,
     this.onLike,
     this.onComment,
     this.onRepost,
     this.onFavorite,
     this.onMore,
     this.onOpenQuoted,
+    this.onOpenVote,
     this.onEditHistory,
     this.onQuotedEditHistory,
     this.onQuotedFullTextLoaded,
@@ -137,6 +140,9 @@ class StatusCard extends StatelessWidget {
   final void Function(List<VideoInfo> videos, int index)? onVideo;
   final VoidCallback? onLongPress;
   final ValueChanged<String>? onLink;
+
+  /// 转发块/引用链里的链接；详情页主卡用它避免引用里的投票链接回写主微博。
+  final ValueChanged<String>? onQuotedLink;
   final VoidCallback? onLike;
   final VoidCallback? onComment;
   final VoidCallback? onRepost;
@@ -145,6 +151,9 @@ class StatusCard extends StatelessWidget {
 
   /// 点转发块时打开被引用的原微博。
   final ValueChanged<Status>? onOpenQuoted;
+
+  /// 点内嵌投票面板或「投票」入口时打开投票页。
+  final VoidCallback? onOpenVote;
 
   /// 点击「已编辑」标签查看编辑历史。
   final VoidCallback? onEditHistory;
@@ -177,7 +186,26 @@ class StatusCard extends StatelessWidget {
         return;
       }
     }
+    // 投票卡片缺失时正文里的投票短链就是兜底入口：统一走 onOpenVote，
+    // 让列表/主页/收藏也能拿到投票结果回写。
+    if (status.isVote &&
+        onOpenVote != null &&
+        isVoteDisplayLink(text, url)) {
+      onOpenVote!.call();
+      return;
+    }
     onLink?.call(url);
+  }
+
+  void _handleQuotedLinkSegment(String url, String text) {
+    if (isViewImageLink(text)) {
+      final pics = _viewImageTargets(status, url);
+      if (pics.isNotEmpty) {
+        onImage?.call(pics, 0);
+        return;
+      }
+    }
+    (onQuotedLink ?? onLink)?.call(url);
   }
 
   @override
@@ -189,7 +217,11 @@ class StatusCard extends StatelessWidget {
     final cleanHtml = previewTruncated
         ? stripFullTextHint(status.textHtml)
         : status.textHtml;
-    final chain = hasRetweet ? parseRepostChain(cleanHtml) : null;
+    // 投票卡片已经在卡片内展示时，正文里的「网页链接」投票短链只作为失败兜底，不再露出。
+    final displayHtml = status.isVote && status.voteInfo != null
+        ? stripVoteDisplayLinkHtml(cleanHtml)
+        : cleanHtml;
+    final chain = hasRetweet ? parseRepostChain(displayHtml) : null;
     final isSilentLead = chain != null && chain.isLeadSilent;
     final promoteOrigin = chain != null && chain.isAllSilent;
 
@@ -220,7 +252,7 @@ class StatusCard extends StatelessWidget {
           animate: detail,
           expanding: detail && expandingText,
           child: _PreviewWeiboText(
-            html: status.textHtml,
+            html: displayHtml,
             previewTruncated: previewTruncated,
             appendEllipsis: previewTruncated,
             detail: detail,
@@ -239,7 +271,9 @@ class StatusCard extends StatelessWidget {
             linkColor: bodyLinkColor,
             pillViewImageLinks: true,
             onLink: onLink,
-            onLinkSegment: onLink == null ? null : _handleLinkSegment,
+            onLinkSegment: (onLink == null && onOpenVote == null)
+                ? null
+                : _handleLinkSegment,
           ),
         ),
       ] else if (chain != null)
@@ -253,8 +287,10 @@ class StatusCard extends StatelessWidget {
           onShowFullText: !detail && !snapshot && onOpen != null
               ? onOpen
               : null,
-          onLink: onLink,
-          onLinkSegment: onLink == null ? null : _handleLinkSegment,
+          onLink: onQuotedLink ?? onLink,
+          onLinkSegment: (onQuotedLink ?? onLink) == null
+              ? null
+              : _handleQuotedLinkSegment,
         ),
       if (status.visibility != null && !status.visibility!.isPublic) ...[
         const SizedBox(height: 8),
@@ -285,9 +321,14 @@ class StatusCard extends StatelessWidget {
           ),
         ),
       ],
-      if (status.isVote && !detail) ...[
+      // 投票面板和正文同在一张卡片里（Share 同款），不再拆成两张卡；
+      // 拿不到网页版投票数据时退回卡片内的「投票 / 参与投票」入口。
+      if (status.isVote) ...[
         const SizedBox(height: 10),
-        _VoteTag(voteId: status.voteId),
+        if (status.voteInfo != null)
+          VoteCard(vote: status.voteInfo!, onOpen: onOpenVote)
+        else
+          _VoteTag(detail: detail, onTap: onOpenVote),
       ],
     ];
 
@@ -335,7 +376,7 @@ class StatusCard extends StatelessWidget {
               onImage: onImage,
               onLongPressImage: onLongPressImage,
               onVideo: onVideo,
-              onLink: onLink,
+              onLink: onQuotedLink ?? onLink,
               onEditHistory: onQuotedEditHistory == null
                   ? null
                   : () => onQuotedEditHistory!(status.retweeted!),
@@ -2194,28 +2235,48 @@ class _BigPicBlock extends StatelessWidget {
 }
 
 class _VoteTag extends StatelessWidget {
-  const _VoteTag({this.voteId});
+  const _VoteTag({this.detail = false, this.onTap});
 
-  final String? voteId;
+  final bool detail;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Row(
+    final scheme = context.colorScheme;
+    final row = Row(
       children: [
         GlyphIcon(
           HoboGlyphs.vote,
-          size: 16,
-          color: context.colorScheme.primary,
+          size: detail ? 20 : 16,
+          color: scheme.primary,
         ),
         const SizedBox(width: 6),
         Text(
-          '投票',
+          detail ? '参与投票' : '投票',
           style: AppTextStyle.caption1.of(context).copyWith(
             fontSize: 12,
-            color: context.colorScheme.primary,
+            color: scheme.primary,
           ),
         ),
+        if (detail) ...[
+          const Spacer(),
+          GlyphIcon(
+            Glyphs.chevronForward,
+            size: 18,
+            color: scheme.onSurfaceVariant,
+          ),
+        ],
       ],
+    );
+    final content = Padding(
+      padding: EdgeInsets.symmetric(vertical: detail ? 4 : 1),
+      child: row,
+    );
+    if (onTap == null) return content;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: content,
     );
   }
 }

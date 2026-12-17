@@ -178,6 +178,8 @@ class CommentTile extends StatelessWidget {
                       replies: comment.replies,
                       total: replyTotal,
                       authorId: authorId,
+                      onOpenImage: onOpenImage,
+                      onLongPressImage: onLongPressImage,
                       onOpenReplies: onOpenReplies,
                     ),
                   ],
@@ -440,12 +442,16 @@ class _SubReplyRail extends StatelessWidget {
     required this.replies,
     required this.total,
     required this.authorId,
+    this.onOpenImage,
+    this.onLongPressImage,
     this.onOpenReplies,
   });
 
   final List<Comment> replies;
   final int total;
   final String authorId;
+  final void Function(List<Pic> pics, int index)? onOpenImage;
+  final void Function(List<Pic> pics, int index)? onLongPressImage;
   final VoidCallback? onOpenReplies;
 
   @override
@@ -511,7 +517,12 @@ class _SubReplyRail extends StatelessWidget {
                       style: bodyStyle,
                     ),
                   TextSpan(text: '：', style: bodyStyle),
-                  ..._replyPreviewSpans(previews[i], tagStyle, bodyStyle),
+                  ..._replyPreviewSpans(
+                    shown[i],
+                    previews[i],
+                    tagStyle,
+                    bodyStyle,
+                  ),
                 ],
               ),
               maxLines: 3,
@@ -542,27 +553,99 @@ class _SubReplyRail extends StatelessWidget {
   }
 
   List<InlineSpan> _replyPreviewSpans(
+    Comment reply,
     CommentPreviewContent preview,
     TextStyle tagStyle,
     TextStyle bodyStyle,
   ) {
-    final tags = <String>[
-      if (preview.hasPics) '[图片]',
-      if (preview.hasQuote) '[引用 ${preview.quoteCount}]',
-    ];
-    return [
-      if (tags.isNotEmpty)
-        TextSpan(
-          text: preview.text.isNotEmpty
-              ? '${tags.join(' ')} '
-              : tags.join(' '),
-          style: tagStyle,
+    final spans = <InlineSpan>[];
+    final imagePics = <Pic>[];
+    final bodySpans = _previewBodySpans(
+      preview,
+      bodyStyle,
+      imagePics: preview.hasPics ? null : imagePics,
+    );
+    final leading = <InlineSpan>[];
+    if (preview.hasPics) {
+      final tag = Text('[图片]', style: tagStyle);
+      final hasPics = reply.pics.isNotEmpty;
+      final canOpen = onOpenImage != null && hasPics;
+      final canLongPress = onLongPressImage != null && hasPics;
+      leading.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: canOpen || canLongPress
+              ? GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: canOpen ? () => onOpenImage!(reply.pics, 0) : null,
+                  onLongPress: canLongPress
+                      ? () => onLongPressImage!(reply.pics, 0)
+                      : null,
+                  child: tag,
+                )
+              : tag,
         ),
-      if (preview.text.isNotEmpty)
-        TextSpan(text: preview.text, style: bodyStyle)
-      else if (tags.isEmpty)
-        TextSpan(text: '（无正文）', style: bodyStyle),
-    ];
+      );
+    } else if (imagePics.isNotEmpty) {
+      // 图片链接胶囊提前到正文前，长回复被截成 3 行时依然可见可点。
+      final onOpen = onOpenImage;
+      final onLong = onLongPressImage;
+      leading.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: InlineViewImagePill(
+            label: '查看图片',
+            onTap: onOpen == null ? null : () => onOpen(imagePics, 0),
+            onLongPress: onLong == null ? null : () => onLong(imagePics, 0),
+          ),
+        ),
+      );
+    }
+    if (preview.hasQuote) {
+      leading.add(
+        TextSpan(text: '[引用 ${preview.quoteCount}]', style: tagStyle),
+      );
+    }
+    for (var i = 0; i < leading.length; i++) {
+      if (i > 0) spans.add(TextSpan(text: ' ', style: tagStyle));
+      spans.add(leading[i]);
+    }
+    if (leading.isNotEmpty && bodySpans.isNotEmpty) {
+      spans.add(TextSpan(text: ' ', style: bodyStyle));
+    }
+    spans.addAll(bodySpans);
+    if (bodySpans.isEmpty && leading.isEmpty) {
+      spans.add(TextSpan(text: '（无正文）', style: bodyStyle));
+    }
+    return spans;
+  }
+
+  List<InlineSpan> _previewBodySpans(
+    CommentPreviewContent preview,
+    TextStyle bodyStyle, {
+    List<Pic>? imagePics,
+  }) {
+    final spans = <InlineSpan>[];
+    final seenImages = <String>{};
+    for (final segment in preview.segments) {
+      switch (segment) {
+        case WeiboTextSegment(:final text):
+          if (text.isNotEmpty) {
+            spans.add(TextSpan(text: text, style: bodyStyle));
+          }
+        case WeiboEmojiSegment(:final alt):
+          spans.add(TextSpan(text: alt, style: bodyStyle));
+        case WeiboLinkSegment():
+          final pic = imagePics == null ? null : commentImageLinkPic(segment);
+          if (pic != null) {
+            final key = pic.large.isNotEmpty ? pic.large : pic.thumb;
+            if (seenImages.add(key)) imagePics!.add(pic);
+          } else {
+            spans.add(TextSpan(text: segment.text, style: bodyStyle));
+          }
+      }
+    }
+    return spans;
   }
 }
 

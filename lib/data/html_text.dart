@@ -224,6 +224,32 @@ List<WeiboSegment> parseWeiboHtml(String html) {
   return result;
 }
 
+/// 展示层过滤正文里最后一条命中的 `<a>` 链接：只删除一个锚点，其余 HTML 保留。
+///
+/// 投票微博正文可能同时带普通短链与投票短链；只移除末尾追加的那条投票链接，
+/// 避免误删前面的普通 `t.cn` 链接。
+String stripLastWeiboLinkHtml(
+  String html,
+  bool Function(String text, String url) test,
+) {
+  if (html.isEmpty) return html;
+  ({int start, int end})? target;
+  for (final match in _token.allMatches(html)) {
+    final anchorAttrs = match[1];
+    final anchorBody = match[2];
+    if (anchorAttrs == null || anchorBody == null) continue;
+    final url = decodeHtmlEntities(
+      _attributesOf(anchorAttrs)['href'] ?? '',
+    ).trim();
+    final text = _cleanText(anchorBody.replaceAll(_tag, '')).trim();
+    if (text.isEmpty || !test(text, url)) continue;
+    target = (start: match.start, end: match.end);
+  }
+  if (target == null) return html;
+  final out = html.substring(0, target.start) + html.substring(target.end);
+  return out.trim();
+}
+
 const _fullTextAnchorTexts = {'全文', '展开全文', '查看全文', '展开'};
 const _hintTagNames = {'a', 'span'};
 const _voidTags = {
