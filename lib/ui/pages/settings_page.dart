@@ -476,12 +476,12 @@ class _SettingsPageState extends State<SettingsPage> {
             title: '关于',
             children: [
               const HoboRow(
-                title: 'Hobo',
+                title: 'Mambo',
                 subtitle: 'prism 设计语言的微博客户端',
                 showChevron: false,
               ),
               HoboRow(
-                title: '关于 Hobo',
+                title: '关于 Mambo',
                 leading: const GlyphIcon(HoboGlyphs.info, size: 20),
                 showChevron: true,
                 onPressed: () => openAbout(context),

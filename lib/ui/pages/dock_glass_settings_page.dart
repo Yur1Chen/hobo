@@ -415,7 +415,7 @@ class _ReadingSampleCard extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            'Hobo 客户端 · 上海 · 10 分钟前',
+            'Mambo 客户端 · 上海 · 10 分钟前',
             style: AppTextStyle.caption1
                 .of(context)
                 .copyWith(color: scheme.onSurfaceVariant),

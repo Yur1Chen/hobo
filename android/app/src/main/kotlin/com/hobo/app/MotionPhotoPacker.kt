@@ -439,7 +439,7 @@ object MotionPhotoPacker {
     fun ensureMp4(source: File, cacheDir: File): Pair<File, Boolean> {
         if (!source.isFile || source.length() <= 0L) error("实况视频文件为空")
         if (isAlreadyMp4(source)) return source to false
-        val out = File(cacheDir, "hobo_mp_${System.nanoTime()}.mp4")
+        val out = File(cacheDir, "mambo_mp_${System.nanoTime()}.mp4")
         return try {
             remuxToMp4(source, out)
             if (out.isFile && out.length() > 0L) {

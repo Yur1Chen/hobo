@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="llGrad" x1="162" y1="830" x2="534" y2="486" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F21A31"/>
+      <stop offset="55%" stop-color="#FA3534"/>
+      <stop offset="100%" stop-color="#FC4435"/>
+    </linearGradient>
+    <linearGradient id="urGrad" x1="369" y1="661" x2="741" y2="317" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF3D5A"/>
+      <stop offset="55%" stop-color="#FF4C72"/>
+      <stop offset="100%" stop-color="#FF6699"/>
+    </linearGradient>
+    <linearGradient id="overlapGrad" x1="369" y1="661" x2="534" y2="486" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF866B"/>
+      <stop offset="50%" stop-color="#FFA95F"/>
+      <stop offset="100%" stop-color="#FFD15C"/>
+    </linearGradient>
+    <linearGradient id="waveGrad" x1="685" y1="373" x2="875" y2="185" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FA3346"/>
+      <stop offset="55%" stop-color="#FF4A6B"/>
+      <stop offset="100%" stop-color="#FF6392"/>
+    </linearGradient>
+    <clipPath id="llClip">
+      <rect x="162" y="486" width="372" height="344" rx="58" ry="58"/>
+    </clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="#FFFFFF"/>
+  <g transform="translate(0.00, 0.00) scale(1.0000)">
+    <!-- Lower-left card -->
+    <rect x="162" y="486" width="372" height="344" rx="58" ry="58" fill="url(#llGrad)"/>
+    <!-- Upper-right card -->
+    <rect x="369" y="317" width="372" height="344" rx="58" ry="58" fill="url(#urGrad)"/>
+    <!-- Glowing Energy 1+1=3 intersection -->
+    <rect x="369" y="317" width="372" height="344" rx="58" ry="58" fill="url(#overlapGrad)" clip-path="url(#llClip)"/>
+    <!-- Radio signal arcs -->
+    <path d="M 692 253 A 120 120 0 0 1 805 366" fill="none" stroke="url(#waveGrad)" stroke-width="34" stroke-linecap="round"/>
+    <path d="M 692 183 A 190 190 0 0 1 875 366" fill="none" stroke="url(#waveGrad)" stroke-width="34" stroke-linecap="round"/>
+  </g>
+</svg>

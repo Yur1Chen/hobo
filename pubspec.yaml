@@ -1,8 +1,8 @@
 name: hobo
-description: "Hobo — 微博客户端，prism_ui 设计语言，Flutter 实现。"
+description: "Mambo — 微博客户端，prism_ui 设计语言，Flutter 实现。"
 publish_to: 'none'
 
-version: 1.19.3+32
+version: 1.19.3+33
 
 environment:
   sdk: ^3.13.5

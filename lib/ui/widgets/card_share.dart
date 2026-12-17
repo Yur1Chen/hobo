@@ -227,7 +227,7 @@ Future<void> _runCardShareAction(
       return;
     }
     final fileName =
-        'hobo_card_${status.id.isNotEmpty ? status.id : DateTime.now().millisecondsSinceEpoch}.png';
+        'mambo_card_${status.id.isNotEmpty ? status.id : DateTime.now().millisecondsSinceEpoch}.png';
     try {
       await onRendered(bytes, fileName, banner);
     } on Object catch (e) {

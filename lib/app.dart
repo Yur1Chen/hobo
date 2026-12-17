@@ -180,7 +180,7 @@ class _HoboAppState extends State<HoboApp> {
             _ => ThemeMode.system,
           };
           return PrismApp(
-            title: 'Hobo',
+            title: 'Mambo',
             debugShowCheckedModeBanner: false,
             theme: _themeFor(
               Brightness.light,

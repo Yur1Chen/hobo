@@ -126,7 +126,7 @@ class MediaSaver {
     final raw = name?.trim() ?? '';
     String fileName;
     if (raw.isEmpty) {
-      fileName = 'hobo_card_${_nextStamp()}.png';
+      fileName = 'mambo_card_${_nextStamp()}.png';
     } else {
       final ext = p.extension(raw).replaceFirst('.', '').toLowerCase();
       fileName = _imageExts.contains(ext) ? raw : '$raw.png';
@@ -294,7 +294,7 @@ class MediaSaver {
         : await cacheLiveVideo(liveUrl, cookie: cookie);
     final saved = await _channel.invokeMethod<String>('saveVideo', {
       'path': videoFile.path,
-      'name': 'hobo_live_${DateTime.now().millisecondsSinceEpoch}.mov',
+      'name': 'mambo_live_${DateTime.now().millisecondsSinceEpoch}.mov',
       'mime': 'video/quicktime',
     });
     return saved ?? '';
@@ -314,7 +314,7 @@ class MediaSaver {
     final file = File(
       p.join(
         dir.path,
-        'hobo_${DateTime.now().millisecondsSinceEpoch}.mp4',
+        'mambo_${DateTime.now().millisecondsSinceEpoch}.mp4',
       ),
     );
     final altReferer = referer == 'https://weibo.com/'
@@ -411,7 +411,7 @@ class MediaSaver {
 
   static Future<Directory> _liveCacheDir() async {
     final temp = await getTemporaryDirectory();
-    final dir = Directory(p.join(temp.path, 'hobo_live'));
+    final dir = Directory(p.join(temp.path, 'mambo_live'));
     if (!dir.existsSync()) dir.createSync(recursive: true);
     return dir;
   }
@@ -471,6 +471,6 @@ class MediaSaver {
     final path = Uri.tryParse(url)?.path ?? '';
     final ext = p.extension(path).replaceFirst('.', '').toLowerCase();
     final safe = allowed.contains(ext) ? ext : fallback;
-    return 'hobo_${_nextStamp()}.$safe';
+    return 'mambo_${_nextStamp()}.$safe';
   }
 }

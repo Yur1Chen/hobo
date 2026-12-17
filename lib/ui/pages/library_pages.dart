@@ -741,7 +741,7 @@ class AboutPage extends StatelessWidget {
                 HoboAppIcon(size: 76, shape: settings.iconShape),
                 const SizedBox(height: 14),
                 Text(
-                  'Hobo',
+                  'Mambo',
                   style: AppTextStyle.title1.of(context).copyWith(
                     fontSize: 26,
                     fontWeight: FontWeight.w700,
@@ -760,7 +760,7 @@ class AboutPage extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 24),
                   child: Text(
-                    'Hobo 是一个第三方微博客户端。界面基于 FlClash 的 prism_ui，'
+                    'Mambo 是一个第三方微博客户端。界面基于 FlClash 的 prism_ui，'
                     '底栏、卡片、弹层与转场与 prism 设计语言保持一致。',
                     textAlign: TextAlign.center,
                     style: AppTextStyle.footnote.of(context).copyWith(
@@ -805,7 +805,7 @@ class AboutPage extends StatelessWidget {
                   context,
                   title: '隐私说明',
                   message:
-                      'Hobo 不收集任何账号数据。Cookie、草稿、收藏与浏览历史都保存在本机，'
+                      'Mambo 不收集任何账号数据。Cookie、草稿、收藏与浏览历史都保存在本机，'
                       '卸载应用即删除。所有请求直接发往微博接口。',
                 ),
               ),

@@ -24,7 +24,7 @@ Future<void> openReleasePage(BuildContext context, [UpdateInfo? info]) async {
   final target = info?.targetReleaseUrl ?? Updater.latestReleasePage;
   final opened = await SystemBrowser.open(target);
   if (!opened && context.mounted) {
-    openWeb(context, target, title: 'Hobo 更新');
+    openWeb(context, target, title: 'Mambo 更新');
   }
 }
 

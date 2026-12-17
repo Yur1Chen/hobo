@@ -9,6 +9,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.SoundPool
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -32,7 +34,8 @@ import kotlin.math.roundToInt
  * 登录完成后把整表读出来落盘，之后每次新建 WebView 再把本地那份补回去。
  * 对应 Kotlin 版 CookieVault.readDomains / inject / plant。
  *
- * 另外挂四条通道：
+ * 另外挂几条通道：
+ *  - `hobo/sound`：双击底栏「微博」刷新信息流时播放短音效；
  *  - `hobo/media`：把图片 / 视频写进系统相册（MediaStore），Android 10 起不需要权限；
  *  - `hobo/icon`：切换桌面图标形状。两套图标是已经画好形状的位图，分别挂在
  *    `.IconRounded` / `.IconCircle` 两个 activity-alias 上，这里只负责开关它们；
@@ -47,6 +50,7 @@ class MainActivity : FlutterActivity() {
     private val browserChannelName = "hobo/browser"
     private val shareChannelName = "hobo/share"
     private val networkChannelName = "hobo/network"
+    private val soundChannelName = "hobo/sound"
     private val storageRequestCode = 0x4d44
     private val shareExecutor = Executors.newSingleThreadExecutor()
     private val shareFileSeq = AtomicInteger(0)
@@ -59,6 +63,8 @@ class MainActivity : FlutterActivity() {
 
     private var pendingSave: (() -> Unit)? = null
     private var pendingSaveFailure: ((String) -> Unit)? = null
+    private var soundPool: SoundPool? = null
+    private var refreshSoundId = 0
 
     private val cookieUrls = linkedMapOf(
         "https://m.weibo.cn" to ".weibo.cn",
@@ -69,6 +75,7 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestHighRefreshRate()
+        initRefreshSound()
     }
 
     override fun onResume() {
@@ -77,8 +84,31 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        soundPool?.release()
+        soundPool = null
+        refreshSoundId = 0
         shareExecutor.shutdown()
         super.onDestroy()
+    }
+
+    private fun initRefreshSound() {
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val pool = SoundPool.Builder()
+            .setMaxStreams(1)
+            .setAudioAttributes(attrs)
+            .build()
+        refreshSoundId = pool.load(this, R.raw.mambo_refresh, 1)
+        soundPool = pool
+    }
+
+    private fun playRefreshSound(): Boolean {
+        val pool = soundPool ?: return false
+        val soundId = refreshSoundId
+        if (soundId == 0) return false
+        return pool.play(soundId, 1f, 1f, 1, 0, 1f) != 0
     }
 
     /**
@@ -269,6 +299,17 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, soundChannelName)
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "playRefresh" -> result.success(playRefreshSound())
+                        else -> result.notImplemented()
+                    }
+                } catch (t: Throwable) {
+                    result.error("sound_failed", t.message, null)
+                }
+            }
     }
 
     /** 后台线程原子落盘，主线程通过 FileProvider content:// URI 写入系统剪贴板。 */
@@ -386,7 +427,7 @@ class MainActivity : FlutterActivity() {
     private fun writeSharedImage(bytes: ByteArray, rawName: String?): File {
         val now = System.currentTimeMillis()
         val seq = shareFileSeq.incrementAndGet()
-        val sanitized = sanitizeShareName(rawName, "hobo_card.png")
+        val sanitized = sanitizeShareName(rawName, "mambo_card.png")
         val dot = sanitized.lastIndexOf('.')
         val stem = if (dot > 0) sanitized.substring(0, dot) else sanitized
         val ext = if (dot > 0) sanitized.substring(dot) else ".png"
@@ -394,7 +435,7 @@ class MainActivity : FlutterActivity() {
 
         val dir = File(cacheDir, "shared_cards")
         if (!dir.exists()) dir.mkdirs()
-        val tmp = File(cacheDir, ".hobo_share_${now}_$seq.tmp")
+        val tmp = File(cacheDir, ".mambo_share_${now}_$seq.tmp")
         val target = File(dir, uniqueName)
         try {
             tmp.outputStream().use { it.write(bytes) }
@@ -599,7 +640,7 @@ class MainActivity : FlutterActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(
                     MediaStore.Images.Media.RELATIVE_PATH,
-                    Environment.DIRECTORY_PICTURES + "/Hobo",
+                    Environment.DIRECTORY_PICTURES + "/Mambo",
                 )
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
@@ -639,7 +680,7 @@ class MainActivity : FlutterActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(
                     MediaStore.Images.Media.RELATIVE_PATH,
-                    Environment.DIRECTORY_PICTURES + "/Hobo",
+                    Environment.DIRECTORY_PICTURES + "/Mambo",
                 )
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
@@ -684,7 +725,7 @@ class MainActivity : FlutterActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(
                     MediaStore.Video.Media.RELATIVE_PATH,
-                    Environment.DIRECTORY_MOVIES + "/Hobo",
+                    Environment.DIRECTORY_MOVIES + "/Mambo",
                 )
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
@@ -724,7 +765,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun defaultName(ext: String): String =
-        "hobo_${System.currentTimeMillis()}.$ext"
+        "mambo_${System.currentTimeMillis()}.$ext"
 
     private fun mimeOf(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
         "png" -> "image/png"

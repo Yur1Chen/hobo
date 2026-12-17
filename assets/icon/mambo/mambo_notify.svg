@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <g transform="translate(51.20, 51.20) scale(0.9000)">
+    <!-- Lower-left card with wide 24dp-safe negative-space cutout -->
+    <path d="M 224 486 L 325 486 L 325 617 Q 325 705 413 705 L 534 705 L 534 768 Q 534 830 472 830 L 224 830 Q 162 830 162 768 L 162 548 Q 162 486 224 486 Z" fill="#000000"/>
+    <!-- Upper-right card -->
+    <rect x="369" y="317" width="372" height="344" rx="62" ry="62" fill="#000000"/>
+    <!-- Bold 24dp-optimized radio signal arcs -->
+    <path d="M 696 244 A 128 128 0 0 1 816 364" fill="none" stroke="#000000" stroke-width="54" stroke-linecap="round"/>
+    <path d="M 696 150 A 222 222 0 0 1 910 364" fill="none" stroke="#000000" stroke-width="54" stroke-linecap="round"/>
+  </g>
+</svg>

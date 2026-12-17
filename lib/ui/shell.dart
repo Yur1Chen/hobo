@@ -7,6 +7,7 @@ import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../data/notice_center.dart';
+import '../data/refresh_sound.dart';
 import '../data/repo.dart';
 import '../data/settings.dart';
 import '../data/update.dart';
@@ -128,6 +129,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
   /// 再点一次当前格：首页回顶并刷新。底栏与侧栏共用（探针按各自的几何判落点）。
   void _onNavDoubleTap(int index) {
     if (index != 0) return;
+    unawaited(RefreshSound.play());
     _refreshHome();
   }
 
@@ -192,7 +194,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     try {
       final ok = await showHoboConfirm(
         context,
-        title: '退出 Hobo?',
+        title: '退出 Mambo?',
         confirmText: '是',
         cancelText: '否',
         destructive: true,

@@ -395,7 +395,7 @@ class _FontPreview extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '刚刚 · 10:24 · Hobo 客户端',
+                        '刚刚 · 10:24 · Mambo 客户端',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: metaStyle,
