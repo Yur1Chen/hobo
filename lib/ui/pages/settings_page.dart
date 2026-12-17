@@ -12,17 +12,13 @@ import '../../data/notice_center.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
 import '../../data/store.dart';
-import '../../data/update.dart';
 import '../routes.dart';
 import '../widgets/app_icon.dart';
-import '../widgets/capsule.dart';
-import '../widgets/comment_tile.dart';
 import '../widgets/common.dart';
 import '../widgets/glyphs.dart';
 import '../widgets/remote_image.dart';
-import '../widgets/update_dialog.dart';
 
-/// 设置。分组照 Kotlin 版：外观 / 浏览 / 互动 / 更新 / 数据 / 账号 / 关于。
+/// 设置。分组照 Kotlin 版：外观 / 浏览 / 互动 / 通知 / 数据 / 关于。
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
 
@@ -31,8 +27,6 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  bool _checkingUpdate = false;
-
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<Settings>();
@@ -115,25 +109,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 showChevron: true,
                 onPressed: () => openDockGlassSettings(context),
               ),
-              // 这一行要"开关也点得动、整行也能点开三选一"：`HoboRow` 自己带
-              // `onPressed` 时，里面的 `PressSurface` 会在按下时先抢走点击，
-              // 尾部开关永远收不到。所以开关留给 `Switch`，整行的手势留在外面。
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => _pickTabletLayout(settings),
-                child: HoboRow(
-                  title: '平板模式',
-                  subtitle: _tabletSummary(context, settings),
-                  leading: const GlyphIcon(HoboGlyphs.tablet, size: 20),
-                  trailing: Switch(
-                    value: context.usesNavigationRail,
-                    onChanged: (on) => settings.applyTabletLayout(
-                      on ? TabletLayout.tablet : TabletLayout.phone,
-                    ),
-                  ),
-                  showChevron: true,
-                ),
-              ),
               HoboRow(
                 title: '应用图标',
                 subtitle: settings.iconShape.label,
@@ -210,15 +185,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 trailing: Switch(
                   value: settings.confirmLike,
                   onChanged: settings.applyConfirmLike,
-                ),
-              ),
-              HoboRow(
-                title: '收藏同步到微博',
-                subtitle: '收藏时同时写进微博收藏夹，网页版也看得到',
-                leading: const GlyphIcon(HoboGlyphs.star, size: 20),
-                trailing: Switch(
-                  value: settings.favoriteSync,
-                  onChanged: settings.applyFavoriteSync,
                 ),
               ),
               HoboRow(
@@ -300,133 +266,9 @@ class _SettingsPageState extends State<SettingsPage> {
               );
             },
           ),
-          // 评论区样式 + 预览：与 TiebaFrosted 同一套模块——一段胶囊切换 + 一句说明，
-          // 预览渲染的就是详情页那个 CommentTile，改完立刻看得到。
-          Padding(
-            padding: const EdgeInsets.fromLTRB(28, 18, 16, 8),
-            child: Text(
-              '评论区样式',
-              style: AppTextStyle.footnote
-                  .of(context, emphasized: true)
-                  .copyWith(color: context.colorScheme.onSurfaceVariant),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: HoboCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  HoboCapsule<CommentStyle>(
-                    value: settings.commentStyle,
-                    onChanged: settings.applyCommentStyle,
-                    segments: const [
-                      (CommentStyle.card, '卡片'),
-                      (CommentStyle.merged, '融合'),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    settings.commentStyle.summary,
-                    style: AppTextStyle.caption1.of(context).copyWith(
-                      color: context.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Text(
-                        '行距与留白',
-                        style: AppTextStyle.subheadline.of(context),
-                      ),
-                      const Spacer(),
-                      Text(
-                        '${(settings.commentSpacing * 100).round()}%',
-                        style: AppTextStyle.caption1.of(context).copyWith(
-                          color: context.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      if ((settings.commentSpacing - 1).abs() >= 0.001)
-                        TextButton(
-                          onPressed: () => settings.applyCommentSpacing(1),
-                          child: const Text('重置'),
-                        ),
-                    ],
-                  ),
-                  // 滑杆直接调楼间距与楼内留白，下面的预览同一条数值，拖到哪看到哪。
-                  Slider(
-                    value: settings.commentSpacing.clamp(
-                      minCommentSpacing,
-                      maxCommentSpacing,
-                    ),
-                    min: minCommentSpacing,
-                    max: maxCommentSpacing,
-                    divisions:
-                        ((maxCommentSpacing - minCommentSpacing) * 20).round(),
-                    onChanged: settings.applyCommentSpacing,
-                  ),
-                ],
-              ),
-            ),
-          ),
-          CommentStylePreview(
-            style: settings.commentStyle,
-            spacing: settings.commentSpacing,
-          ),
-          HoboSection(
-            title: '更新',
-            children: [
-              HoboRow(
-                title: '自动检查更新',
-                subtitle: '启动时检测 GitHub 新版本并在首页提醒',
-                leading: const GlyphIcon(HoboGlyphs.refresh, size: 20),
-                trailing: Switch(
-                  value: settings.autoCheckUpdate,
-                  onChanged: settings.applyAutoCheckUpdate,
-                ),
-              ),
-              HoboRow(
-                title: '检查更新',
-                subtitle: _checkingUpdate
-                    ? '正在检查新版本…'
-                    : '当前版本 $_version',
-                leading: const GlyphIcon(HoboGlyphs.download, size: 20),
-                trailing: _checkingUpdate
-                    ? const ActivityIndicator(size: 18)
-                    : null,
-                showChevron: !_checkingUpdate,
-                onPressed: _checkUpdate,
-              ),
-              HoboRow(
-                title: 'GitHub 发布页',
-                subtitle: '查看最新版本说明与安装包',
-                leading: const GlyphIcon(HoboGlyphs.openExternal, size: 20),
-                showChevron: true,
-                onPressed: () => openReleasePage(context),
-              ),
-            ],
-          ),
           HoboSection(
             title: '数据',
             children: [
-              HoboRow(
-                title: '收藏',
-                leading: const GlyphIcon(HoboGlyphs.star, size: 20),
-                showChevron: true,
-                onPressed: () => openFavorites(context),
-              ),
-              HoboRow(
-                title: '浏览历史',
-                leading: const GlyphIcon(HoboGlyphs.clock, size: 20),
-                showChevron: true,
-                onPressed: () => openHistory(context),
-              ),
-              HoboRow(
-                title: '草稿箱',
-                leading: const GlyphIcon(HoboGlyphs.edit, size: 20),
-                showChevron: true,
-                onPressed: () => openDrafts(context),
-              ),
               HoboRow(
                 title: '清除接口缓存',
                 subtitle: '只清网络缓存，不动登录态',
@@ -458,21 +300,6 @@ class _SettingsPageState extends State<SettingsPage> {
             ],
           ),
           HoboSection(
-            title: '退出',
-            footer: '开启后，在首页按返回键会先弹一次确认；关掉就直接退出。',
-            children: [
-              HoboRow(
-                title: '退出前二次确认',
-                subtitle: '避免误按返回键把正在看的东西关掉',
-                leading: const GlyphIcon(HoboGlyphs.logout, size: 20),
-                trailing: Switch(
-                  value: settings.confirmExit,
-                  onChanged: settings.applyConfirmExit,
-                ),
-              ),
-            ],
-          ),
-          HoboSection(
             title: '关于',
             children: [
               const HoboRow(
@@ -485,13 +312,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 leading: const GlyphIcon(HoboGlyphs.info, size: 20),
                 showChevron: true,
                 onPressed: () => openAbout(context),
-              ),
-              HoboRow(
-                title: '捐赠',
-                subtitle: '感谢支持，请作者喝杯水',
-                leading: const GlyphIcon(HoboGlyphs.like, size: 20),
-                showChevron: true,
-                onPressed: _showDonation,
               ),
             ],
           ),
@@ -522,20 +342,6 @@ class _SettingsPageState extends State<SettingsPage> {
         ],
       ),
     );
-  }
-
-  String get _version => Updater.versionLabel;
-
-  /// 「平板模式」的副标题：说清现在是什么形态、为什么。
-  String _tabletSummary(BuildContext context, Settings settings) {
-    final tablet = context.usesNavigationRail;
-    return switch (settings.tabletLayout) {
-      TabletLayout.auto => tablet
-          ? '跟随屏幕 · 当前是平板形态（侧栏${context.canShowTwoPane ? ' + 双栏' : ''}）'
-          : '跟随屏幕 · 当前是手机形态（底栏 + 单栏）',
-      TabletLayout.tablet => '已强制平板：窄屏也用侧栏，宽 ≥ 720dp 才开双栏',
-      TabletLayout.phone => '已强制手机：平板也用底栏 + 单栏',
-    };
   }
 
   String _fontSummary(Settings settings) {
@@ -735,67 +541,6 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  /// 选屏幕形态：跟随屏幕 / 总是平板 / 总是手机。
-  Future<void> _pickTabletLayout(Settings settings) async {
-    final picked = await showHoboChoices<TabletLayout>(
-      context,
-      title: '平板模式',
-      choices: [
-        for (final option in TabletLayout.values)
-          HoboChoice(
-            value: option,
-            label: option.label,
-            subtitle: switch (option) {
-              TabletLayout.auto => '按屏幕尺寸自动切换：短边 ≥ 600dp 用平板形态',
-              TabletLayout.tablet => '任何屏幕都用侧栏；宽 ≥ 720dp 时再开双栏',
-              TabletLayout.phone => '任何屏幕都用底栏 + 单栏，铺满整屏',
-            },
-            selected: option == settings.tabletLayout,
-          ),
-      ],
-    );
-    if (picked == null) return;
-    settings.applyTabletLayout(picked);
-  }
-
-  Future<void> _checkUpdate() async {
-    if (_checkingUpdate) return;
-    setState(() => _checkingUpdate = true);
-    try {
-      final settings = context.read<Settings>();
-      final result = await Updater.checkForUpdate(
-        settings: settings,
-        force: true,
-      );
-      if (!mounted) return;
-      if (result.hasUpdate) {
-        final info = result.update!;
-        final action = await showUpdateDialog(
-          context,
-          info,
-          currentVersion: result.currentVersion,
-          showDontRemind: false,
-        );
-        if (mounted && action.update) {
-          await openReleasePage(context, info);
-        }
-      } else if (result.error != null) {
-        showHoboToast(context, result.error!, level: BannerLevel.warning);
-      } else {
-        showHoboToast(context, '当前已是最新版本（v${result.currentVersion}）');
-      }
-    } finally {
-      if (mounted) setState(() => _checkingUpdate = false);
-    }
-  }
-
-  Future<void> _showDonation() async {
-    await showFloatingDialog<void>(
-      context: context,
-      child: const _DonationDialog(),
-    );
-  }
-
   Future<void> _logout(Repo repo) async {
     final ok = await showHoboConfirm(
       context,
@@ -893,50 +638,6 @@ class _AccountCard extends StatelessWidget {
       if (account.uid == uid) return account;
     }
     return null;
-  }
-}
-
-/// 赞赏码：点「捐赠」后展示。
-class _DonationDialog extends StatelessWidget {
-  const _DonationDialog();
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: '赞赏码',
-      showRim: false,
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('关闭'),
-        ),
-      ],
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Semantics(
-            image: true,
-            label: '赞赏码',
-            child: ClipRSuperellipse(
-              borderRadius: BorderRadius.circular(20),
-              child: Image.asset(
-                'assets/donate/donate_qr.png',
-                width: 260,
-                fit: BoxFit.contain,
-                filterQuality: FilterQuality.medium,
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            '微信 / 支付宝扫一扫，感谢支持',
-            style: AppTextStyle.caption1.of(context).copyWith(
-              color: context.colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
-    );
   }
 }
 
@@ -1180,83 +881,6 @@ class _AccentDialogState extends State<_AccentDialog> {
               hintText: '自定义 #RRGGBB',
             ),
             onSubmitted: (_) => _applyCustom(),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 评论区样式预览：渲染的就是详情页那个 [CommentTile]，样例文字和博主固定。
-class CommentStylePreview extends StatelessWidget {
-  const CommentStylePreview({
-    super.key,
-    required this.style,
-    this.spacing = 1,
-  });
-
-  final CommentStyle style;
-
-  /// 与滑杆同一个数值：拖到哪，下面这一楼就松/紧到哪。
-  final double spacing;
-
-  static const _author = User(id: 'preview-author', name: '深思');
-  static const _comment = Comment(
-    id: 'preview-comment',
-    textHtml: '生命宇宙以及一切',
-    user: _author,
-    createdAt: '刚刚',
-    likes: 42,
-    replyCount: 3,
-    // 带两条样例楼中楼：两种样式都该看得到这块预览，切过去一眼就能比。
-    replies: [
-      Comment(
-        id: 'preview-reply-1',
-        user: User(id: 'preview-u2', name: '刹那之夜'),
-        textHtml: '这条是楼中楼回复的样例',
-      ),
-      Comment(
-        id: 'preview-reply-2',
-        user: User(id: 'preview-u3', name: '瓜哒老付'),
-        textHtml: '卡片和融合都显示这一块',
-      ),
-    ],
-  );
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = context.colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-            child: Row(
-              children: [
-                Text(
-                  '预览',
-                  style: AppTextStyle.footnote
-                      .of(context, emphasized: true)
-                      .copyWith(color: scheme.onSurfaceVariant),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  style.label,
-                  style: AppTextStyle.caption1
-                      .of(context)
-                      .copyWith(color: scheme.primary),
-                ),
-              ],
-            ),
-          ),
-          CommentTile(
-            comment: _comment,
-            authorId: _author.id,
-            style: style,
-            spacing: spacing,
-            onOpenReplies: () {},
           ),
         ],
       ),

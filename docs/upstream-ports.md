@@ -22,13 +22,13 @@
 4. 按项移植（同一文件有本地改动时逐 hunk 对照），同步补/改测试；不顺带重构无关代码。
 5. 验证：`flutter analyze --no-fatal-infos`、相关定向 `flutter test`、全量 `flutter test`；涉及原生打包时跑 Android 单测（如 `MotionPhotoPackerTest`）并在真机/模拟器验证保存结果。
 6. 更新本文件：状态、移植内容、跳过项及理由、验证结果、遗留问题。
-7. 发版时才统一改版本号（`pubspec.yaml`、`lib/data/update.dart`、`README.md`）。
+7. 发版时才统一改版本号（`pubspec.yaml`、`lib/data/app_version.dart`、`README.md`）；1.0.1 起后续发版记得带 `+N` 构建号，否则 Android versionCode 会一直是 1。
 
 ## 当前状态
 
 - 上次合入上游基线：`fd04ec7`（v1.19.3 之后的文档提交，`merge-base(dev, upstream/main)`）
 - 最新上游：`1416edc` = **v1.19.4**（2026-12-15，单提交 45 文件）
-- `dev` 当前版本号：`1.19.3+32`（版本号未随上游升级）
+- `dev` 当前版本号：`1.0.1`（Mambo 1.0.1，无构建号；包名 `com.mambo.app`）
 - v1.19.4 对照 P0 清单已完成：**① Live 图保存、② 同城接口与首屏、③ 人机验证、④ 视频异常兜底（部分，probeVideoUrl/story/addVideo 去重暂缓）、⑤ 评论按时间排序楼中楼、⑥ 信息流/特别关注/博主主页分页（数据层）、⑦ 多账号 WebView Cookie 同步、⑧ 草稿箱、⑨ 其他接口修复**；纯 UX 与头衔标识按决策不做；发版收尾待发布时处理。
 - 2026-12-17 CR 复核后修复：远端特别关注最后页不再截断；`Set-Cookie` 回收绑定发起请求的 cookie、缺 `SUB` 不回写账号表；`persistDraftImages` 与孤立图清理同一队列串行；草稿图片保存失败不覆盖原草稿并留在发布页；另修视频刷新档位兜底、登录取消重复 pop、楼中楼双源失败误吞。新增合并/ Cookie 守卫/草稿队列回归测试，全量测试 451 通过；debug 包已覆盖安装到 MuMu（127.0.0.1:7555）并正常启动。
 
@@ -37,6 +37,7 @@
 - 2026-12-17：本地在 1.19.3 后对信息流/详情/评论/看图页等做了大幅 UX 重构；上游 v1.19.4 中的**纯 UX 改动不跟**（底栏单击/胶囊再点回顶、深刷平滑回顶动画、双击回顶再刷新药丸、首页「附近」城市切换卡片等）。
 - 2026-12-17：**铁粉/金粉/钻粉头衔标识不做**（新增头衔解析、`FanBadgeChip` 及评论/楼中楼/通知/卡片展示全部跳过）。
 - 2026-12-17：**视频只补强异常兜底，不整体跟上游**：保留本地网络选档（移动网络默认低档）、1.2s 首开预加载、多视频连播/全屏/保存 UI；`probeVideoUrl` 2 字节预检、`story` 卡片解析与 `addVideo` 全清晰度去重暂缓。
+- 2026-12-17：正式改名 **Mambo**，Android 包名由 `com.hobo.app` 改为 `com.mambo.app`，版本号重置为 `1.0.1`（无构建号）。
 
 ## 上游版本记录
 
@@ -46,7 +47,7 @@
 
 | 顺序 | 项目 | 状态 | 本地现状 / 范围 |
 | --- | --- | --- | --- |
-| 1 | Live 图保存（#9） | 已移植（2026-12-17，验证通过） | `MotionPhotoPacker.kt` 替换为上游 1416edc 版本（与上游 blob 一致）；新增 `MotionPhotoPackerTest.kt` 与 `build.gradle.kts` JUnit 4.13.2 依赖；未动本地保存 UI。验证：`:app:testDebugUnitTest --tests com.hobo.app.MotionPhotoPackerTest` 5/5 通过 |
+| 1 | Live 图保存（#9） | 已移植（2026-12-17，验证通过） | `MotionPhotoPacker.kt` 替换为上游 1416edc 版本（与上游 blob 一致）；新增 `MotionPhotoPackerTest.kt` 与 `build.gradle.kts` JUnit 4.13.2 依赖；未动本地保存 UI。验证：`:app:testDebugUnitTest --tests com.mambo.app.MotionPhotoPackerTest` 5/5 通过 |
 | 2 | 同城接口与首屏 | 已移植（2026-12-17，验证通过） | `Api.url` 保留并合并 base query（`containerid` 不再丢）；`Repo.parseNearbyCursor` + `p=<页码>|raw` 游标、页码参数、page>1 跳过旧缓存；`NearbyPage` 首帧 `setState`/释放旧 controller/城市选中高亮；顶部「切换城市」卡片等纯 UX 未跟。新增 `test/nearby_fixes_test.dart`（3/3）。验证：定向测试通过；`flutter analyze lib test` 无 error/warning（仅既有 info）；全量测试 420 通过，仅既有 `comment_pics_render_test` 缺本地样本失败 |
 | 3 | 人机验证（#11） | 已移植（2026-12-17，验证通过） | `VerificationRequired` 增 `captchaId/validateType/verifyUrl/hasCaptchaId` 并解析 `extra/data.extra/captcha_id/validate_type/btn.url/url`；`follow(verification:)` 合并凭据并补 `_spr`；`captcha_dialog.dart` 换为官方 `validate-loader` 内嵌 WebView（易盾/极验脚本回退、当前账号 cookie、15s 超时/重试、网页验证兜底，返回 `HoboVerificationResult`）；`profile_page._toggleFollow` 走新流程并支持网页完成回源同步；`openWeb` 返回 `Future<void>`；旧 `captchaImage` 方法与上游一样保留未删。验证：`test/follow_verification_test.dart` 9/9；`flutter analyze lib test` 无 error/warning（仅既有 info）；全量测试 423 通过，仅既有 `comment_pics_render_test` 缺样本失败 |
 | 4 | 视频回源与下载 | 部分移植（2026-12-17，核心兜底已验证；`probeVideoUrl`/story/`addVideo` 去重暂缓） | 已补：`Api.downloadToFile(userAgent:)`；`Repo.desktopDetail` 解包 `data`+XSRF 预热重试+桌面 cookie；新增 `Repo.refreshStatusForVideo` 双源新鲜度校验；`video_page` 新增 `shouldRefreshVideoBeforePlayback`/`matchQualityAfterRefresh`/`_initEpoch`、15s 初始化超时、全过期与失败/切清晰度回源刷新（保持所选档位）、`_save` 过期预刷新+403/404/410 回源多档重试、`isDirectVideoMediaUrl` 拒图片/字幕后缀并支持 `hevc_/flv_`；`MediaSaver.saveVideo` 4 组 Referer×UA×Cookie 重试+容器头校验；`video_actions` 预刷新/失败回源重试；`_pickDefaultPlayback` <720p 也优先 H.264。未跟：`probeVideoUrl`、story 解析、`addVideo` 全清晰度去重。新增 `test/video_robustness_test.dart`（5/5）。验证：定向测试（新测+group/multi video+nearby）30/30；analyze 无 error/warning（仅既有 info）；全量 428 通过，仅既有 `comment_pics_render_test` 缺样本失败 |

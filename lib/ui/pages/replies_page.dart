@@ -4,7 +4,6 @@ import 'package:provider/provider.dart';
 
 import '../../data/models.dart';
 import '../../data/repo.dart';
-import '../../data/settings.dart';
 import '../routes.dart';
 import '../widgets/comment_tile.dart';
 import '../widgets/common.dart';
@@ -131,10 +130,6 @@ class _RepliesPageState extends State<RepliesPage> {
   @override
   Widget build(BuildContext context) {
     final total = _total > 0 ? _total : widget.comment.replyCount;
-    final (:commentStyle, :commentSpacing) = context.select<
-      Settings,
-      ({CommentStyle commentStyle, double commentSpacing})
-    >((s) => (commentStyle: s.commentStyle, commentSpacing: s.commentSpacing));
     return HoboPage(
       title: '共 $total 条回复',
       leading: const HoboBackButton(),
@@ -150,8 +145,6 @@ class _RepliesPageState extends State<RepliesPage> {
                   authorId: widget.authorId,
                   // 整页下面就是全部回复，原评论里再摆一遍预览会重复。
                   showReplies: false,
-                  style: commentStyle,
-                  spacing: commentSpacing,
                   onUser: (user) => openUser(context, user),
                   onLink: (url) => handleLink(context, url),
                   onOpenImage: (pics, index) =>
@@ -218,8 +211,6 @@ class _RepliesPageState extends State<RepliesPage> {
                     comment: reply,
                     authorId: widget.authorId,
                     nested: true,
-                    style: commentStyle,
-                    spacing: commentSpacing,
                     onUser: (user) => openUser(context, user),
                     onLink: (url) => handleLink(context, url),
                     onOpenImage: (pics, index) =>

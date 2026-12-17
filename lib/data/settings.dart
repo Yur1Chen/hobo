@@ -1,4 +1,4 @@
-/// 用户设置：主题、字号、强调色、信息流栏目、附近城市、更新策略、搜索历史、续看位置。
+/// 用户设置：主题、字号、强调色、信息流栏目、附近城市、搜索历史、续看位置。
 ///
 /// 对应 Kotlin 版 `data/Settings.kt`（SharedPreferences），用 [ChangeNotifier] 让界面跟着变。
 library;
@@ -75,30 +75,6 @@ enum ImageBrowseQuality {
       if (value.key == key) return value;
     }
     return standard;
-  }
-}
-
-/// 评论区排版，与 TiebaFrosted 的「评论区样式」同一个思路。
-///
-/// [card] 每条评论一张圆角卡片，楼中楼预览、点赞与回复都收在卡片里；
-/// [merged] 去掉卡片底，头像 + 昵称 + 正文 + 时间/赞一行到底，楼中楼收进底部圆角条。
-enum CommentStyle {
-  card('card', '卡片', '每条评论独立成卡片，楼中楼预览、点赞与回复都收在卡片里。'),
-  merged('merged', '融合', '评论铺在页面底色上，头像、昵称、正文与时间一眼看完，楼中楼收进底部圆角条。');
-
-  const CommentStyle(this.key, this.label, this.summary);
-
-  final String key;
-  final String label;
-  final String summary;
-
-  static CommentStyle fromKey(String? key) {
-    // 早先这档叫 flat，排版没变、只是改了名，读到旧值直接升级成 merged。
-    if (key == 'flat') return merged;
-    for (final value in values) {
-      if (value.key == key) return value;
-    }
-    return card;
   }
 }
 
@@ -241,16 +217,6 @@ String fontWeightLabel(int delta) => switch (normalizeFontWeightDelta(delta)) {
 const double defaultDockFrostAmount = 0.0;
 const double defaultDockRefractionAmount = 1.0;
 
-/// 评论区松紧范围：70%–160%，按 5% 取整。
-const double minCommentSpacing = 0.7;
-const double maxCommentSpacing = 1.6;
-
-/// 把评论区松紧夹到合法区间并按 5% 取整（1.0 是默认那套间距）。
-double normalizeCommentSpacing(double? value) {
-  final clamped = (value ?? 1).clamp(minCommentSpacing, maxCommentSpacing);
-  return (clamped * 100).round() / 100;
-}
-
 /// 将底栏磨砂/折射比例规范到 `[0.0, 1.0]` 并消除浮点尾差。
 double normalizeDockGlassAmount(double value) {
   if (!value.isFinite) return 0.0;
@@ -325,20 +291,9 @@ class Settings extends ChangeNotifier {
   bool _monetCards = false;
   bool _confirmLike = false;
 
-  /// 评论区排版：卡片或融合（与 TiebaFrosted 的评论区样式同一套排法）。
-  CommentStyle _commentStyle = CommentStyle.card;
-
-  /// 评论区松紧：等比缩放楼间距与楼内留白，1.0 就是默认那套。
-  double _commentSpacing = 1;
-
   /// 屏幕形态：跟随屏幕 / 总是平板 / 总是手机。
   TabletLayout _tabletLayout = TabletLayout.auto;
 
-  /// 收藏同步到微博：点收藏时顺手写进微博收藏夹（网页版也看得到）；关掉退回纯本机星标。
-  bool _favoriteSync = true;
-
-  /// 按返回键退出 App 前先弹一次确认，防止误触把正在看的东西关掉。
-  bool _confirmExit = true;
   bool _quickSwitchAccount = true;
   bool _profileTabAvatar = true;
 
@@ -352,11 +307,6 @@ class Settings extends ChangeNotifier {
   VideoSpeed _videoSpeed = VideoSpeed.normal;
   AppIconShape _iconShape = AppIconShape.rounded;
   Set<HotBoard> _hotBoards = HotBoard.values.toSet();
-  int _updateCheckedAt = 0;
-  String _skippedUpdate = '';
-  bool _autoCheckUpdate = true;
-  String _updateEtag = '';
-  String _updateCache = '';
 
   void _load() {
     final rawHistory = _prefs.getString('search_history');
@@ -410,11 +360,7 @@ class Settings extends ChangeNotifier {
     );
     _monetCards = _prefs.getBool('monet_cards') ?? false;
     _confirmLike = _prefs.getBool('confirm_like') ?? false;
-    _commentStyle = CommentStyle.fromKey(_prefs.getString('comment_style'));
-    _commentSpacing = normalizeCommentSpacing(_prefs.getDouble('comment_spacing'));
     _tabletLayout = TabletLayout.fromIndex(_prefs.getInt('tablet_layout'));
-    _favoriteSync = _prefs.getBool('favorite_sync') ?? true;
-    _confirmExit = _prefs.getBool('confirm_exit') ?? true;
     _quickSwitchAccount = _prefs.getBool('quick_switch_account') ?? true;
     _profileTabAvatar = _prefs.getBool('profile_tab_avatar') ?? true;
     _notifyComments = _prefs.getBool('notify_comments') ?? true;
@@ -430,11 +376,6 @@ class Settings extends ChangeNotifier {
     _videoSpeed = VideoSpeed.fromRate(_prefs.getDouble('video_speed'));
     _iconShape = AppIconShape.fromKey(_prefs.getString('icon_shape'));
     _hotBoards = parseHotBoards(_prefs.getString('hot_boards'));
-    _updateCheckedAt = _prefs.getInt('update_checked_at') ?? 0;
-    _skippedUpdate = _prefs.getString('skipped_update') ?? '';
-    _autoCheckUpdate = _prefs.getBool('auto_check_update') ?? true;
-    _updateEtag = _prefs.getString('update_etag') ?? '';
-    _updateCache = _prefs.getString('update_cache') ?? '';
   }
 
   List<String> get searchHistory => List.unmodifiable(_searchHistory);
@@ -474,15 +415,9 @@ class Settings extends ChangeNotifier {
   /// 卡片背景是否也跟随壁纸取色（Monet 色调）。
   bool get monetCards => _monetCards;
   bool get confirmLike => _confirmLike;
-  CommentStyle get commentStyle => _commentStyle;
-
-  /// 评论区松紧倍数（0.7–1.6），1.0 是默认间距。
-  double get commentSpacing => _commentSpacing;
 
   /// 屏幕形态开关：跟随屏幕 / 总是平板 / 总是手机。
   TabletLayout get tabletLayout => _tabletLayout;
-  bool get favoriteSync => _favoriteSync;
-  bool get confirmExit => _confirmExit;
   bool get quickSwitchAccount => _quickSwitchAccount;
   bool get profileTabAvatar => _profileTabAvatar;
   bool get notifyComments => _notifyComments;
@@ -494,11 +429,6 @@ class Settings extends ChangeNotifier {
   VideoSpeed get videoSpeed => _videoSpeed;
   AppIconShape get iconShape => _iconShape;
   Set<HotBoard> get hotBoards => _hotBoards;
-  int get updateCheckedAt => _updateCheckedAt;
-  String get skippedUpdate => _skippedUpdate;
-  bool get autoCheckUpdate => _autoCheckUpdate;
-  String get updateEtag => _updateEtag;
-  String get updateCache => _updateCache;
 
   void applyMainTab(int value) {
     _mainTab = value;
@@ -673,34 +603,6 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void applyFavoriteSync(bool value) {
-    _favoriteSync = value;
-    _prefs.setBool('favorite_sync', value);
-    notifyListeners();
-  }
-
-  void applyConfirmExit(bool value) {
-    _confirmExit = value;
-    _prefs.setBool('confirm_exit', value);
-    notifyListeners();
-  }
-
-  void applyCommentStyle(CommentStyle value) {
-    if (_commentStyle == value) return;
-    _commentStyle = value;
-    _prefs.setString('comment_style', value.key);
-    notifyListeners();
-  }
-
-  /// 改评论区松紧：按 5% 取整后落盘，1.0 与默认完全一致。
-  void applyCommentSpacing(double value) {
-    final next = normalizeCommentSpacing(value);
-    if ((_commentSpacing - next).abs() < 0.001) return;
-    _commentSpacing = next;
-    _prefs.setDouble('comment_spacing', next);
-    notifyListeners();
-  }
-
   /// 钉住屏幕形态。只影响骨架（侧栏 / 双栏 / 内容列），主壳收到通知后当场重排。
   void applyTabletLayout(TabletLayout value) {
     if (_tabletLayout == value) return;
@@ -795,31 +697,6 @@ class Settings extends ChangeNotifier {
     _localMode = value;
     _prefs.setBool('local_mode', value);
     notifyListeners();
-  }
-
-  void applyUpdateCheckedAt(int value) {
-    _updateCheckedAt = value;
-    _prefs.setInt('update_checked_at', value);
-  }
-
-  void applySkippedUpdate(String value) {
-    _skippedUpdate = value;
-    _prefs.setString('skipped_update', value);
-    notifyListeners();
-  }
-
-  void applyAutoCheckUpdate(bool value) {
-    _autoCheckUpdate = value;
-    _prefs.setBool('auto_check_update', value);
-    notifyListeners();
-  }
-
-  void applyUpdateCache(String etag, String body) {
-    _updateEtag = etag;
-    _updateCache = body;
-    _prefs
-      ..setString('update_etag', etag)
-      ..setString('update_cache', body);
   }
 
   void applyDarkMode(int value) {

@@ -1,6 +1,6 @@
 # 第三方组件与许可
 
-Hobo 本身以 **GNU General Public License v3.0** 发布（见 [`LICENSE`](LICENSE)）。
+Mambo 本身以 **GNU General Public License v3.0** 发布（见 [`LICENSE`](LICENSE)）。
 之所以是 GPL-3.0 而不是随便挑一个宽松协议：项目的界面层直接链接了 FlClash 仓库里的
 `prism_ui`，而 `prism_ui` 是 GPL-3.0。把 GPL 代码静态编译进安装包再分发，
 整个组合作品就得按 GPL-3.0 走。
@@ -18,7 +18,6 @@ Hobo 本身以 **GNU General Public License v3.0** 发布（见 [`LICENSE`](LICE
 | [image_picker](https://pub.dev/packages/image_picker) | ^1.2.4 | Apache-2.0 | 发布时选图 |
 | [shared_preferences](https://pub.dev/packages/shared_preferences) | ^2.5.6 | BSD-3-Clause | 设置 / 会话落盘 |
 | [path_provider](https://pub.dev/packages/path_provider) | ^2.1.6 | BSD-3-Clause | 应用私有目录 |
-| [package_info_plus](https://pub.dev/packages/package_info_plus) | ^10.2.2 | BSD-3-Clause | 读 versionCode |
 | [crypto](https://pub.dev/packages/crypto) | ^3.0.7 | BSD-3-Clause | XSRF / 摘要 |
 | [path](https://pub.dev/packages/path) | ^1.9.1 | BSD-3-Clause | 路径拼接 |
 
@@ -29,10 +28,9 @@ Hobo 本身以 **GNU General Public License v3.0** 发布（见 [`LICENSE`](LICE
 - **应用图标**：IconKitchen 导出的方图（`assets/icon/`），`tool/make_icons.py` 生成各密度位图。
 - **图标路径**：`lib/ui/widgets/glyphs.dart` 里的矢量路径取自
   [Material Icons](https://fonts.google.com/icons)，**Apache-2.0**。
-- **赞赏码**：`assets/donate/donate_qr.png`，仓库作者自备。
 
 ## 与 FlClash 的关系
 
-Hobo 只把 FlClash 仓库里的两个 Flutter 插件源码内联到 `packages/`（未修改 FlClash 本体），
+Mambo 只把 FlClash 仓库里的两个 Flutter 插件源码内联到 `packages/`（未修改 FlClash 本体），
 也不包含 Clash / mihomo 的任何内核代码。给 FlClash 提改动请走
 <https://github.com/chen08209/FlClash>。

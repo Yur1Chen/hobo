@@ -419,7 +419,7 @@ class _TabMenuRow extends StatelessWidget {
 }
 
 /// 左侧边栏里的入口。
-enum FeedSidebarAction { superTopic, history, favorites, settings }
+enum FeedSidebarAction { superTopic, history, favorites, drafts, settings }
 
 /// 弹出首页左侧边栏；返回用户选中的入口，取消返回 null。
 Future<FeedSidebarAction?> showFeedSidebar(BuildContext context) {
@@ -579,6 +579,13 @@ class _FeedSidebarPageState extends State<_FeedSidebarPage> {
                     onTap: () => Navigator.of(
                       context,
                     ).pop(FeedSidebarAction.favorites),
+                  ),
+                  _SidebarRow(
+                    key: const ValueKey('feed-sidebar-drafts'),
+                    icon: HoboGlyphs.edit,
+                    label: '草稿箱',
+                    onTap: () =>
+                        Navigator.of(context).pop(FeedSidebarAction.drafts),
                   ),
                   _SidebarRow(
                     key: const ValueKey('feed-sidebar-settings'),

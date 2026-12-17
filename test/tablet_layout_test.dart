@@ -83,7 +83,7 @@ class _ProbeShellState extends State<_ProbeShell> {
       _ProbeTab(label: '我的页'),
     ];
     return PopScope(
-      // 和 shell.dart 一样的接力：双栏先让右栏退，退空了才交回宿主（真机是退出确认）。
+      // 和 shell.dart 一样的接力：双栏先让右栏退，退空了才交回宿主（真机是直接退出）。
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
@@ -435,7 +435,7 @@ void main() {
       expect(pane.hasContent, isFalse);
       expect(find.text('点左边任意一条看详情'), findsOneWidget);
 
-      // ③ 右栏空了，返回才交回宿主（真机是退出确认）。
+      // ③ 右栏空了，返回才交回宿主（真机是直接退出）。
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(exits.value, 1);

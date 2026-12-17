@@ -1,4 +1,4 @@
-package com.hobo.app
+package com.mambo.app
 
 import androidx.core.content.FileProvider
 

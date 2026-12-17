@@ -137,7 +137,7 @@ void main() {
     );
   });
 
-  testWidgets('左侧边栏只有超话、浏览历史、收藏、设置四个入口', (tester) async {
+  testWidgets('左侧边栏只有超话、浏览历史、收藏、草稿箱、设置五个入口', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -163,12 +163,35 @@ void main() {
     expect(find.byKey(const ValueKey('feed-sidebar-supertopic')), findsOneWidget);
     expect(find.byKey(const ValueKey('feed-sidebar-history')), findsOneWidget);
     expect(find.byKey(const ValueKey('feed-sidebar-favorites')), findsOneWidget);
+    expect(find.byKey(const ValueKey('feed-sidebar-drafts')), findsOneWidget);
     expect(find.byKey(const ValueKey('feed-sidebar-settings')), findsOneWidget);
     expect(find.text('搜索'), findsNothing);
+
+    final favoritesY = tester
+        .getTopLeft(find.byKey(const ValueKey('feed-sidebar-favorites')))
+        .dy;
+    final draftsY = tester
+        .getTopLeft(find.byKey(const ValueKey('feed-sidebar-drafts')))
+        .dy;
+    final settingsY = tester
+        .getTopLeft(find.byKey(const ValueKey('feed-sidebar-settings')))
+        .dy;
+    expect(favoritesY, lessThan(draftsY));
+    expect(draftsY, lessThan(settingsY));
 
     await tester.tap(find.byKey(const ValueKey('feed-sidebar-history')));
     await tester.pumpAndSettle();
     await pending;
     expect(result, FeedSidebarAction.history);
+
+    FeedSidebarAction? draftsResult;
+    final draftsPending = showFeedSidebar(
+      hostContext,
+    ).then((value) => draftsResult = value);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('feed-sidebar-drafts')));
+    await tester.pumpAndSettle();
+    await draftsPending;
+    expect(draftsResult, FeedSidebarAction.drafts);
   });
 }

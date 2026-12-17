@@ -25,7 +25,7 @@
         android:usesCleartextTraffic="false"
         android:resizeableActivity="true">
         <!-- 桌面入口不在这里：MAIN/LAUNCHER 挂在下面两个 activity-alias 上，
-             这样设置里才能换图标形状。显式 `am start -n com.hobo.app/.MainActivity`
+             这样设置里才能换图标形状。显式 `am start -n com.mambo.app/.MainActivity`
              仍然有效。 -->
         <activity
             android:name=".MainActivity"

@@ -1,4 +1,4 @@
-package com.hobo.app
+package com.mambo.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull

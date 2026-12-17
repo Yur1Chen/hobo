@@ -8,7 +8,6 @@ import '../../data/font_scale.dart';
 import '../../data/html_text.dart';
 import '../../data/models.dart';
 import '../../data/repost_chain.dart';
-import '../../data/settings.dart';
 import '../font_tuning.dart';
 import '../theme.dart';
 import 'glyphs.dart';
@@ -37,8 +36,6 @@ class CommentTile extends StatelessWidget {
     this.onLongPress,
     this.nested = false,
     this.showReplies = true,
-    this.style = CommentStyle.card,
-    this.spacing = 1,
     this.showDivider = false,
     this.horizontalPadding = 16,
   });
@@ -65,12 +62,6 @@ class CommentTile extends StatelessWidget {
 
   /// 一级评论是否内联楼中楼预览 /「共 N 条回复」入口。
   final bool showReplies;
-
-  /// 保留样式枚举参数以兼容设置页与既有调用点；当前统一走通栏紧凑流。
-  final CommentStyle style;
-
-  /// 评论区松紧（设置里的「行距与留白」，1.0 为默认）。
-  final double spacing;
 
   /// 是否在顶部画一条与正文左缘对齐（56px 缩进）的细分隔线。
   final bool showDivider;
@@ -109,9 +100,9 @@ class CommentTile extends StatelessWidget {
       child: Padding(
         padding: EdgeInsets.fromLTRB(
           horizontalPadding,
-          (nested ? 10 : 12) * spacing,
+          nested ? 10 : 12,
           horizontalPadding,
-          (nested ? 10 : 11) * spacing,
+          nested ? 10 : 11,
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -137,9 +128,9 @@ class CommentTile extends StatelessWidget {
                       ),
                     ],
                   ),
-                  SizedBox(height: 3 * spacing),
+                  const SizedBox(height: 3),
                   _content(context, bodyStyle: bodyStyle),
-                  SizedBox(height: 5 * spacing),
+                  const SizedBox(height: 5),
                   Row(
                     children: [
                       if (meta.isNotEmpty)
@@ -182,7 +173,7 @@ class CommentTile extends StatelessWidget {
                   if (showReplies &&
                       !nested &&
                       (replyTotal > 0 || comment.replies.isNotEmpty)) ...[
-                    SizedBox(height: 7 * spacing),
+                    const SizedBox(height: 7),
                     _SubReplyRail(
                       replies: comment.replies,
                       total: replyTotal,

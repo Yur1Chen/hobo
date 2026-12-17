@@ -1,4 +1,4 @@
-package com.hobo.app
+package com.mambo.app
 
 import android.Manifest
 import android.content.ActivityNotFoundException

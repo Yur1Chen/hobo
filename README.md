@@ -1,12 +1,12 @@
-# Hobo
+# Mambo
 
-Hobo 是 Cobo 的 **Flutter / Dart 重写版**：同一个微博客户端，界面换成 FlClash 的
+Mambo 是 Cobo 的 **Flutter / Dart 重写版**：同一个微博客户端，界面换成 FlClash 的
 [`prism_ui`](https://github.com/chen08209/prism_ui) 设计语言（底栏 lens/jelly、卡片、
 弹层、跟手返回转场），数据接口与容错规则逐项照搬 Kotlin 版。
 
-- 应用名：**Hobo**
-- 包名：`com.hobo.app`
-- 版本：`1.19.3+32`（界面显示 `1.19.3`）
+- 应用名：**Mambo**
+- 包名：`com.mambo.app`
+- 版本：`1.0.1`（界面显示 `1.0.1`，无构建号）
 - 依赖：Flutter 3.47.6（Dart 3.13），`prism_ui` / `dynamic_color` 已内联在仓库 `packages/` 下
 - 仓库：<https://github.com/ashshay/hobo> · 站点：<https://ashshay.github.io/hobo/>
 
@@ -14,11 +14,11 @@ Hobo 是 Cobo 的 **Flutter / Dart 重写版**：同一个微博客户端，界�
 
 | 包 | 路径 | 说明 |
 | --- | --- | --- |
-| release | `build/app/outputs/flutter-apk/app-release.apk` | 约 21 MB，`1.19.3 (32)`，**arm64 手机专用**（AOT，含最新改动） |
-| debug | `build/app/outputs/flutter-apk/app-debug.apk` | 约 189 MB，`1.19.3 (32)`，含三种 ABI，模拟器/调试用 |
+| release | `build/app/outputs/flutter-apk/app-release.apk` | 约 21 MB，`1.0.1`，**arm64 手机专用**（AOT，含最新改动） |
+| debug | `build/app/outputs/flutter-apk/app-debug.apk` | 约 189 MB，`1.0.1`，含三种 ABI，模拟器/调试用 |
 
 公开下载走 GitHub Releases：<https://github.com/ashshay/hobo/releases/latest>
-（资产名 `hobo-1.19.3-arm64.apk`）。
+（资产名 `mambo-1.0.1-arm64.apk`）。
 
 ```powershell
 adb install -r build\app\outputs\flutter-apk\app-release.apk
@@ -69,7 +69,7 @@ dependencies:
 `shaders/`、`android/` 等目录，排除 `.git`、`.dart_tool`、`build`、`pubspec.lock`），
 再跑一次 `flutter pub get`。
 
-`prism_ui` 是 GPL-3.0、`dynamic_color` 是 Apache-2.0，所以 Hobo 整体按 GPL-3.0 发布，
+`prism_ui` 是 GPL-3.0、`dynamic_color` 是 Apache-2.0，所以 Mambo 整体按 GPL-3.0 发布，
 详见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
 
 ## 目录
@@ -93,7 +93,7 @@ lib/
 │   ├── emotions.dart         表情分组（接口 + 内置兜底）
 │   ├── composer_models.dart  可见范围、话题联想、@/# 触发词
 │   ├── system_browser.dart   把网址交给系统浏览器（原生 hobo/browser 通道）
-│   └── update.dart           版本号 + GitHub 入口（站点 / Releases / API 地址的唯一真源）
+│   └── app_version.dart      关于页展示的版本号常量
 └── ui/
     ├── shell.dart            底栏（微博/发现/消息/我）
     ├── routes.dart           所有页面入口 + 正文链接路由 + 卡片「更多」
@@ -103,7 +103,7 @@ lib/
     │   ├── refresh.dart      prism 风格下拉刷新（顶部小药丸指示器）
     │   └── scroll_anchor.dart 列表续看位置：记住 / 找回上次停下的那条微博
     └── pages/                19 个页面
-android/app/src/main/kotlin/com/hobo/app/MainActivity.kt
+android/app/src/main/kotlin/com/mambo/app/MainActivity.kt
                              系统 CookieManager 的读写通道（登录 WebView 与 App 共用）
                              + hobo/media 相册保存通道 + hobo/icon 图标形状通道
                              + hobo/browser 系统浏览器通道
@@ -126,24 +126,20 @@ tool/
 | 模块 | 内容 |
 | --- | --- |
 | 信息流 | 关注、推荐（102803）、好友圈、特别关注、悄悄关注、本地关注、收藏、附近、自建关注分组；翻页游标与去重；下拉刷新；双击底栏「微博」刷新并回到最新一条；冷启动落回上次浏览到的那条微博；**卡片上直接点赞 / 转发 / 进评论**；下滑隐藏顶栏与底栏；顶栏左侧发布、右侧历史 / 收藏 / 搜索 / 设置（扳手）；**左右滑动切换栏目（带淡入位移动画）**；点进卡片会写入浏览历史 |
-| 详情 | 正文、转发块（整块可点，进原微博）、九宫格、视频、投票入口、编辑记录；下拉刷新正文与评论；**评论配图**（九宫格，可点开、可长按保存）；评论按官方排版（头像/昵称/时间来源/正文/楼中楼/右上角点赞）、按热度与按时间切换（**翻页按 id 去重，不会重复贴同一页**）、楼中楼整页展开；**评论区样式可切**（与 TiebaFrosted 同一套模块）：卡片（默认，一条评论一个圆角卡片，楼中楼预览与点赞/回复收在卡片里）/ 融合（去掉卡片底，头像 + 加粗昵称 + 正文 + 时间/赞一行到底，楼中楼收进底部圆角横条），设置页「评论区样式」里带实时预览 |
+| 详情 | 正文、转发块（整块可点，进原微博）、九宫格、视频、投票入口、编辑记录；下拉刷新正文与评论；**评论配图**（九宫格，可点开、可长按保存）；评论按官方排版（头像/昵称/时间来源/正文/楼中楼/右上角点赞）、按热度与按时间切换（**翻页按 id 去重，不会重复贴同一页**）、楼中楼整页展开；**通栏紧凑评论流**（去掉卡片底，头像 + 昵称/身份标/正文/时间·属地·回复，楼中楼预览收在左侧细竖线里） |
 | 主页 | **封面 + 头像随滚动折叠进顶栏**（见下）、**可滑动切换胶囊分类条：关于 / 微博(N) / 相册 / 精选 / 视频**（支持按住胶囊滑块拖拽与正文区横滑 1:1 弹簧联动，窄屏/大字号自动横向滚动与两端渐隐）、微博栏可切**列表/网格**并筛**全部/原创/图片/视频**、相册按月分组九宫格、资料卡、认证/会员标、关注/取关、关注/粉丝列表、特别/悄悄/本地标记 |
 | 搜索 | 联想词（XSRF）、搜索历史（点标签文字重搜、点右侧关闭键删除）、五类热搜榜、综合/用户/话题三分类、话题多频道 |
 | 消息 | **顶栏四格胶囊（按整条顶栏居中）：@我 / 评论 / 赞 / 私信，左右滑动也能翻**；@我 再分「微博 / 评论」两格小胶囊，微博那栏直接复用信息流卡片；评论与赞是通知卡片（谁 + 做了什么 + 被评论/被赞微博摘要），点进详情；私信会话列表（未读点）、聊天（文字/图片、长轮询、失败重试）、群聊 gid，**私信正文按微博富文本渲染**（`<img alt="[害羞]">` 内联成表情图片、`<a href>` 只留文字且可点，不再露出一屏 HTML）；会话列表预览同样按纯文本取摘要；四个栏目都支持下拉刷新与续页。**评论与赞还会汇进「设置 → 通知」的通知中心**：跨类型一屏、未读圆点、全部已读、按分钟自动拉取并在前台弹横幅（见下） |
 | 发布 | 首页顶栏「发布」进入；最多 9 图、可见范围、草稿、上传进度提示 |
 | 看图 / 视频 | 点缩略图 Hero 放大动画、双指缩放、双击放大/复原、翻页、保存图片到相册；**长图打开即自动放大到「宽度铺满」的可读比例并从图片顶部看起，放大后上下拖动按 1.6 倍权重平移**；**长按缩略图或图片出「查看原图 / 保存图片」**；video_player + Referer/Cookie 头，多档清晰度切换（超清/高清/标清）、**播放倍速 0.5x–2.0x（记住上次选的档）**、保存视频到相册，失败提示错误 |
-| 设置 | 深色模式/字号/强调色（可跟随壁纸）/**应用图标（圆角矩形 / 圆形）**/卡片跟随壁纸取色/模糊、**微博页栏目多选（保存后才出现在首页）**、本地关注账号、附近城市、热搜榜、看图画质、点赞确认、底栏「我」头像、长按「我」快捷切号、**通知中心与评论/赞通知开关、新通知横幅、自动检查频率**、**检查更新（直接打开 GitHub 页面）**、**捐赠（赞赏码）**、缓存清理、退出 |
+| 设置 | 深色模式/字号/强调色（可跟随壁纸）/**应用图标（圆角矩形 / 圆形）**/卡片跟随壁纸取色/模糊、**微博页栏目多选（保存后才出现在首页）**、本地关注账号、附近城市、热搜榜、看图画质、点赞确认、底栏「我」头像、长按「我」快捷切号、**通知中心与评论/赞通知开关、新通知横幅、自动检查频率**、缓存清理、退出 |
 | 登录 | 全屏 WebView 登录（系统 CookieManager 读取）+ 粘贴 Cookie；纯本地访客模式 |
 | 主题 | prism 的 seed 配色；Android 12+ 用 Monet 从壁纸取强调色（直接取系统那一档，不再二次推导），卡片/页面色调也可选择跟随壁纸 |
 | 底栏 | 四格：微博 / 发现 / 消息 / 我（居中，全宽药丸）；首页顶栏左侧是发微博（实心加号），右侧是历史 / 收藏 / 搜索 / 设置（扳手）；下滑信息流时顶栏与底栏一起收起；双击「微博」刷新并回到最新；底栏「我」可显示头像，长按弹出切号；**液态玻璃固定为标准档；按下/滑动仍有透明玻璃镜片和镜片内折射，但不再把图标着色成纯色片** |
-| 收藏 | 顶栏星标进收藏页：登录态读**微博收藏夹**（`weibo.com/ajax/favorites/all_fav`，20 条一页，下拉刷新 + 加载更多），点收藏/取消同时写微博（`ajax/statuses/createFavorites|destoryFavorites`，缺 XSRF 令牌会先打一次网页首页补上再重试）；纯本地模式与「设置 → 互动 → 收藏同步到微博」关掉时只写本机 `favorites.json`（全局一份，跨账号共用）。`containerid=230267` 已被微博掏空，不再使用 |
+| 收藏 | 顶栏星标进收藏页：登录态读**微博收藏夹**（`weibo.com/ajax/favorites/all_fav`，20 条一页，下拉刷新 + 加载更多），点收藏/取消同时写微博（`ajax/statuses/createFavorites|destoryFavorites`，缺 XSRF 令牌会先打一次网页首页补上再重试）；纯本地模式（未登录）时只写本机 `favorites.json`（全局一份，跨账号共用）。`containerid=230267` 已被微博掏空，不再使用 |
 | 其它 | 超话（资料头/粉丝等级与连续签到进度/单条签到与「我的超话」一键签到/栏目/分页/最近访问）、自由划选复制弹窗（微博与评论长按复制）、附近城市、投票（投/取消/比例）、网页、收藏/历史/草稿/账号/关于；卡片时间在「1小时前」这类相对时间后面补一条准确发布时间；转发链里的「查看图片」直接进看图页 |
 
-## 网页与更新链路
-
-设置 →「检查更新」和关于页的「检查更新」都直接打开 GitHub Pages 站点
-（`Updater.homepage`，定义在 `lib/data/update.dart`）——版本说明、更新日志和安装包
-只在站点与 Releases 里维护一份，应用里不再复述。
+## 内置网页
 
 内置网页（`lib/ui/pages/web_page.dart`）顶栏有「用浏览器打开」：把当前地址交给
 系统浏览器，用来应付第三方登录、支付、要求装 App 的下载页这类只能在浏览器里跑完的流程。
@@ -167,8 +163,8 @@ python tool/make_site_images.py      # docs/screenshots/*.png → docs/assets/*.
 
 | 形状 | 资源 | 桌面入口 |
 | --- | --- | --- |
-| 圆角矩形（默认） | `mipmap-*/ic_launcher.png` | `com.hobo.app.IconRounded` |
-| 圆形 | `mipmap-*/ic_launcher_round.png` | `com.hobo.app.IconCircle` |
+| 圆角矩形（默认） | `mipmap-*/ic_launcher.png` | `com.mambo.app.IconRounded` |
+| 圆形 | `mipmap-*/ic_launcher_round.png` | `com.mambo.app.IconCircle` |
 
 设置 →「外观 → 应用图标」切换，落到 `MainActivity` 的 `hobo/icon` 通道：启用一个
 `activity-alias`、停用另一个（`.MainActivity` 自己不再挂 MAIN/LAUNCHER，桌面上始终只有一枚图标）。
@@ -264,8 +260,6 @@ python tool/make_site_images.py      # docs/screenshots/*.png → docs/assets/*.
 - **视频**：用 `video_player`（支持 `httpHeaders`）替代 media_kit，省掉 libmpv 原生依赖。
 - **图片**：用 Flutter 自带 `Image.network` + 微博域名 Cookie 头，没有引入 Coil 式的磁盘缓存。
 - **长按底栏「我」切号**：账号切换在「设置 → 账号」与长按底栏「我」两处都能进。
-- **更新**：不做应用内下载，检查更新直接把人送到 GitHub Pages / Releases；
-  `Updater.latest()`（读 REST 接口挑最新一版）留着，以后要做边下边装时再接。
 
 ## 验证
 
@@ -287,10 +281,9 @@ dart run tool/smoke.dart           # 真接口冒烟（可选：HOBO_COOKIE=…�
 | 主页 | 封面、认证与会员标、关注数、微博流、设置入口；**分类条 关于/微博/相册/精选/视频、网格切换、全部/原创/图片/视频筛选、相册看图** |
 | 发现 | 搜索框、五类热搜榜、搜索历史、热门榜切换 |
 | 消息 | 四格胶囊拉到 @我的微博 / 收到的评论（滚到底显「没有更多了」）/ 收到的赞 / 私信；左右滑动切栏，切回时列表状态还在 |
-| 设置 | 账号卡、外观/浏览/互动/更新/数据/关于分组、深色模式切换、强调色、字号 |
+| 设置 | 账号卡、外观/浏览/互动/数据/关于分组、深色模式切换、强调色、字号 |
 | 看图 / 视频 | 双指缩放翻页；video_player 带 Referer/Cookie 播放成功 |
 | 暗色主题 | 整套配色、底栏与卡片均正确切换 |
-| **检查更新（1.05 起）** | 设置 → 检查更新直接进内置网页，标题是站点标题，页面完整渲染（`https://ashshay.github.io/hobo/`） |
 | **用浏览器打开（1.05 起）** | 内置网页顶栏第二枚按钮把当前地址交给系统浏览器，落到 `com.android.browser/.BrowserActivity`；地址栏是当前页而不是入口页 |
 
 数据层另外用登录态 Cookie 跑过 `tool/smoke.dart`：推荐流 17 条、详情、热门评论 20 条、热搜前 5 全部解析正常。

@@ -7,11 +7,11 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/app_version.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
 import '../../data/store.dart';
-import '../../data/update.dart';
 import '../routes.dart';
 import '../widgets/app_icon.dart';
 import '../widgets/common.dart';
@@ -20,7 +20,6 @@ import '../widgets/image_actions.dart';
 import '../widgets/refresh.dart';
 import '../widgets/remote_image.dart';
 import '../widgets/status_card.dart';
-import '../widgets/update_dialog.dart';
 
 /// 收藏夹：登录态下读微博收藏夹（网页版 / 官方客户端收藏过的都在），
 /// 纯本地模式退回本机那份星标。
@@ -750,7 +749,7 @@ class AboutPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '版本 ${Updater.versionLabel}',
+                  '版本 ${AppVersion.displayVersion}',
                   style: AppTextStyle.footnote.of(context).copyWith(
                     fontSize: 12,
                     color: context.colorScheme.onSurfaceVariant,
@@ -789,13 +788,6 @@ class AboutPage extends StatelessWidget {
                   );
                   showHoboToast(context, '已复制组件列表');
                 },
-              ),
-              HoboRow(
-                title: '检查更新',
-                subtitle: '前往 GitHub 最新 Release 页面',
-                leading: const GlyphIcon(HoboGlyphs.openExternal, size: 20),
-                showChevron: true,
-                onPressed: () => openReleasePage(context),
               ),
               HoboRow(
                 title: '隐私说明',

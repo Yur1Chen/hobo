@@ -8,7 +8,6 @@ import 'package:provider/provider.dart';
 import '../../data/html_text.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
-import '../../data/settings.dart';
 import '../../data/store.dart';
 import '../routes.dart';
 import '../theme.dart';
@@ -469,7 +468,7 @@ class _DetailPageState extends State<DetailPage> {
         }
       });
       // 这一页里「有回复数、但列表没带楼中楼预览」的评论，补一次预览：
-      // 热门榜与按时间流都会有部分评论未内联前几条，补上后卡片 / 融合两种样式都能直接看到。
+      // 热门榜与按时间流都会有部分评论未内联前几条，补上后楼中楼预览在评论流里能直接看到。
       unawaited(_fillReplyPreviews(page.items, request));
     } on Object catch (e) {
       if (!mounted || request != _commentsRequest) return;
@@ -742,10 +741,6 @@ class _DetailPageState extends State<DetailPage> {
     final sheetColor = context.surfaceLevel.next.colorOf(scheme);
     final topInset = pageTopInset(context);
     const bottomInset = 24.0;
-    final (:commentStyle, :commentSpacing) = context.select<
-      Settings,
-      ({CommentStyle commentStyle, double commentSpacing})
-    >((s) => (commentStyle: s.commentStyle, commentSpacing: s.commentSpacing));
 
     final headerWidgets = <Widget>[
       StatusCard(
@@ -905,13 +900,7 @@ class _DetailPageState extends State<DetailPage> {
                   ),
                 ),
                 SliverToBoxAdapter(child: tabHeaderBar),
-                ..._tabSlivers(
-                  context,
-                  status,
-                  sheetColor,
-                  commentStyle,
-                  commentSpacing,
-                ),
+                ..._tabSlivers(context, status, sheetColor),
                 SliverFillRemaining(
                   hasScrollBody: false,
                   child: ColoredBox(
@@ -1026,18 +1015,10 @@ class _DetailPageState extends State<DetailPage> {
     BuildContext context,
     Status status,
     Color sheetColor,
-    CommentStyle commentStyle,
-    double commentSpacing,
   ) {
     return switch (_tab) {
       _DetailTab.repost => _repostSlivers(context, sheetColor),
-      _DetailTab.comment => _commentSlivers(
-        context,
-        status,
-        sheetColor,
-        commentStyle,
-        commentSpacing,
-      ),
+      _DetailTab.comment => _commentSlivers(context, status, sheetColor),
       _DetailTab.like => _likeSlivers(context, sheetColor),
     };
   }
@@ -1046,8 +1027,6 @@ class _DetailPageState extends State<DetailPage> {
     BuildContext context,
     Status status,
     Color sheetColor,
-    CommentStyle commentStyle,
-    double commentSpacing,
   ) {
     final scheme = context.colorScheme;
     return [
@@ -1097,8 +1076,6 @@ class _DetailPageState extends State<DetailPage> {
                 comment: comment,
                 floor: i + 1,
                 authorId: status.user?.id ?? '',
-                style: commentStyle,
-                spacing: commentSpacing,
                 showDivider: i > 0,
                 onReply: () => _reply(comment),
                 onLike: () => _likeComment(comment),

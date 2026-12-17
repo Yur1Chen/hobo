@@ -2,7 +2,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hobo/data/models.dart';
-import 'package:hobo/data/settings.dart';
 import 'package:hobo/ui/localizations.dart';
 import 'package:hobo/ui/routes.dart';
 import 'package:hobo/ui/theme.dart';
@@ -104,30 +103,11 @@ void main() {
   });
 
   group('评论长按进复制入口', () {
-    testWidgets('卡片式评论长按触发 onLongPress', (tester) async {
+    testWidgets('评论长按触发 onLongPress', (tester) async {
       var longPresses = 0;
       await tester.pumpWidget(
         _tileHost(
           CommentTile(comment: _comment, onLongPress: () => longPresses++),
-        ),
-      );
-      await tester.pump();
-
-      await tester.longPress(find.textContaining('跟着狗哨围剿的水军'));
-      await tester.pumpAndSettle();
-
-      expect(longPresses, 1);
-    });
-
-    testWidgets('融合式评论长按同样触发 onLongPress', (tester) async {
-      var longPresses = 0;
-      await tester.pumpWidget(
-        _tileHost(
-          CommentTile(
-            comment: _comment,
-            style: CommentStyle.merged,
-            onLongPress: () => longPresses++,
-          ),
         ),
       );
       await tester.pump();

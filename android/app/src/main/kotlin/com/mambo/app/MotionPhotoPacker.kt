@@ -1,4 +1,4 @@
-package com.hobo.app
+package com.mambo.app
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory

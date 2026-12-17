@@ -236,6 +236,8 @@ class _FeedPageState extends State<FeedPage>
       openHistory(context);
     } else if (action == FeedSidebarAction.favorites) {
       openFavorites(context);
+    } else if (action == FeedSidebarAction.drafts) {
+      openDrafts(context);
     } else if (action == FeedSidebarAction.settings) {
       openSettings(context);
     }

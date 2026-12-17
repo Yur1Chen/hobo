@@ -10,7 +10,6 @@ import '../data/notice_center.dart';
 import '../data/refresh_sound.dart';
 import '../data/repo.dart';
 import '../data/settings.dart';
-import '../data/update.dart';
 import 'chrome.dart';
 import 'pages/feed_page.dart';
 import 'pages/messages_page.dart';
@@ -21,7 +20,6 @@ import 'widgets/chrome_reveal.dart';
 import 'widgets/common.dart';
 import 'widgets/glyphs.dart';
 import 'widgets/remote_image.dart';
-import 'widgets/update_dialog.dart';
 
 /// 应用外壳：四栏页面 + 居中的四格底栏。
 class HoboShell extends StatefulWidget {
@@ -39,10 +37,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
 
   /// 发现 Tab 的搜索态：系统返回键先让搜索页退回搜索落地页。
   final SearchPageController _searchController = SearchPageController();
-  bool _autoUpdateTriggered = false;
 
-  /// 退出确认对话框开着的时候，连续按返回不再叠第二个。
-  bool _exitPrompting = false;
   NoticeCenter? _notices;
 
   @override
@@ -50,7 +45,6 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_checkAutoUpdate());
       if (!mounted) return;
       // 通知中心起来以后自己排定时拉取，新通知回到这里弹横幅。
       final center = context.read<NoticeCenter>();
@@ -81,35 +75,6 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
         if (mounted) openNoticeCenter(context);
       },
     );
-  }
-
-  /// 冷启动后在首页静默检测一次更新；有新版本且未勾选「不再提醒」时弹出更新窗口。
-  Future<void> _checkAutoUpdate() async {
-    if (_autoUpdateTriggered || !mounted) return;
-    _autoUpdateTriggered = true;
-    final settings = context.read<Settings>();
-    if (!settings.autoCheckUpdate) return;
-    await Future<void>.delayed(const Duration(milliseconds: 600));
-    if (!mounted) return;
-    final result = await Updater.checkForUpdate(settings: settings);
-    if (!mounted || !result.shouldPrompt) return;
-    // 只在首页本身处于前台顶层时弹窗，避免盖住登录页、看图页或视频页。
-    if (_index != 0) return;
-    if (ModalRoute.of(context)?.isCurrent != true) return;
-    final info = result.update!;
-    final action = await showUpdateDialog(
-      context,
-      info,
-      currentVersion: result.currentVersion,
-      showDontRemind: true,
-    );
-    if (!mounted) return;
-    if (action.dontRemind) {
-      settings.applySkippedUpdate(info.version);
-    }
-    if (action.update) {
-      await openReleasePage(context, info);
-    }
   }
 
   void _onDockSelected(int index) {
@@ -183,28 +148,6 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     );
   }
 
-  /// 返回键在壳层没有可退的页面了：问一句再退，还是直接退，看设置。
-  Future<void> _requestExit() async {
-    if (_exitPrompting) return;
-    if (!context.read<Settings>().confirmExit) {
-      await SystemNavigator.pop();
-      return;
-    }
-    _exitPrompting = true;
-    try {
-      final ok = await showHoboConfirm(
-        context,
-        title: '退出 Mambo?',
-        confirmText: '是',
-        cancelText: '否',
-        destructive: true,
-      );
-      if (ok == true && mounted) await SystemNavigator.pop();
-    } finally {
-      _exitPrompting = false;
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     // 只订阅壳层真正关心的字段：避免滚动显隐底栏或无关设置/Cookie 更新重建整棵四栏页面树。
@@ -259,9 +202,8 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     // 右栏就地展开，来回比较不用退页面。手机形态这个分支不存在。
     final twoPane = context.canShowTwoPane;
     return PopScope(
-      // 壳层是栈底：返回键落到这里就是要退出 App，先问一句再走。
-      // 设置里关掉「退出前二次确认」时直接交给系统。
-      // 双栏时先让右栏退：右栏自己的页面栈 → 清空右栏 → 才轮到退出确认。
+      // 壳层是栈底：返回键落到这里就直接退出 App。
+      // 双栏时先让右栏退：右栏自己的页面栈 → 清空右栏 → 才轮到退出。
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
@@ -270,7 +212,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
           return;
         }
         if (_index == 1 && _searchController.handleBack()) return;
-        unawaited(_requestExit());
+        unawaited(SystemNavigator.pop());
       },
       child: Surface(
         color: SurfaceLevel.page.colorOf(context.colorScheme),

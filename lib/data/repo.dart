@@ -3093,9 +3093,8 @@ class Repo extends ChangeNotifier {
     }
   }
 
-  /// 纯本地模式、或设置里关掉了同步时，收藏只写本机。
-  bool _shouldSyncFavorites() =>
-      (session?.loggedIn ?? false) && settings.favoriteSync;
+  /// 纯本地模式（未登录）时收藏只写本机，登录态下同步到微博收藏夹。
+  bool _shouldSyncFavorites() => session?.loggedIn ?? false;
 
   /// 上一页收藏的 id。收藏夹按时间倒序，服务端深页翻不动时会把同一页原样再回
   /// 一遍；调用方不一定有办法把「已经上过屏的 id」传进来（信息流栏目里就没有），
