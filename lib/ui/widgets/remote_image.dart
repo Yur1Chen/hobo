@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+import '../../data/image_aspect_cache.dart';
 import '../../data/image_disk_cache.dart';
 import '../../data/repo.dart';
 
@@ -72,7 +73,10 @@ class RemoteImage extends StatelessWidget {
         filterQuality: filterQuality,
         gaplessPlayback: true,
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-          if (wasSynchronouslyLoaded || frame != null) return child;
+          if (wasSynchronouslyLoaded || frame != null) {
+            _rememberAspect(url, child);
+            return child;
+          }
           return _placeholder(placeholder);
         },
         errorBuilder: (context, error, stack) => _placeholder(
@@ -99,6 +103,25 @@ class RemoteImage extends StatelessWidget {
       borderRadius: BorderRadius.circular(radius),
       child: image,
     );
+  }
+
+  /// `Image` 的 `frameBuilder` 会把 RawImage 包在 Semantics 里，剥开后记录自然比例。
+  static void _rememberAspect(String url, Widget child) {
+    Widget? current = child;
+    while (current != null) {
+      if (current is RawImage) {
+        final image = current.image;
+        if (image != null) {
+          ImageAspectCache.remember(url, image.width, image.height);
+        }
+        return;
+      }
+      if (current is Semantics) {
+        current = current.child;
+        continue;
+      }
+      return;
+    }
   }
 
   /// 占位与失败态也要占住同样的地方。

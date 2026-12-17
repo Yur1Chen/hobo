@@ -11,6 +11,7 @@ import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../data/image_aspect_cache.dart';
 import '../../data/image_disk_cache.dart';
 import '../../data/media_saver.dart';
 import '../../data/models.dart';
@@ -290,6 +291,10 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   int _activePointers = 0;
 
   late int _index = widget.initialIndex;
+
+  /// 首帧是否具备 Hero 展开条件：来源有上下文 tag，且图片比例已知。
+  /// 比例未知时 Hero 目标矩形会退化成全屏，改为缩放渐显兜底。
+  late final bool _heroEntrance;
   bool _chrome = true;
   bool _saving = false;
   bool _savingAll = false;
@@ -353,6 +358,14 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   @override
   void initState() {
     super.initState();
+    final initialIndex = widget.pics.isEmpty
+        ? -1
+        : widget.initialIndex.clamp(0, widget.pics.length - 1);
+    final initialPic = initialIndex < 0 ? null : widget.pics[initialIndex];
+    _heroEntrance =
+        initialPic != null &&
+        initialPic.heroTag.isNotEmpty &&
+        _aspectOf(initialIndex) != null;
     _zoomController.addListener(_applyZoom);
     _dragResetController.addListener(_applyDragReset);
     _panFling.addListener(_applyPanFling);
@@ -644,17 +657,41 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     });
   }
 
-  /// 这一页的宽高比：接口给了宽高就直接用，没给就等图片解码出来的实际尺寸。
+  /// 这一页的宽高比：接口给了宽高就直接用；没给就先用缩略图解码时记下的比例，
+  /// 都没有再等图片解码出来的实际尺寸。
   double? _aspectOf(int index) {
     if (index < 0 || index >= widget.pics.length) return null;
     final pic = widget.pics[index];
     if (pic.width > 0 && pic.height > 0) return pic.width / pic.height;
-    return _resolvedAspects[index];
+    return _resolvedAspects[index] ??
+        ImageAspectCache.aspectOf(pic.thumb) ??
+        ImageAspectCache.aspectOf(pic.large);
   }
 
   bool _isLongImage(int index) {
     final aspect = _aspectOf(index);
     return aspect != null && LongImageFit.isLong(aspect);
+  }
+
+  /// 布局可用的比例：静态图取接口/已解析/缓存，实况图在视频初始化后再兜底。
+  double? _knownAspectAt(int index) {
+    final aspect = _aspectOf(index);
+    if (aspect != null) return aspect;
+    if (index < 0 || index >= widget.pics.length) return null;
+    final pic = widget.pics[index];
+    if (!pic.isLive || index != _index || _livePageIndex != index) return null;
+    final ctrl = _liveController;
+    if (ctrl == null || !ctrl.value.isInitialized || ctrl.value.aspectRatio <= 0) {
+      return null;
+    }
+    return ctrl.value.aspectRatio;
+  }
+
+  /// 当前页退出时是否真的会走 Hero 飞行：来源需有上下文 tag，比例也已知。
+  bool _hasHeroFor(int index) {
+    if (index < 0 || index >= widget.pics.length) return false;
+    return widget.pics[index].heroTag.isNotEmpty &&
+        _knownAspectAt(index) != null;
   }
 
   /// 放大后要不要锁住左右翻页。
@@ -1101,6 +1138,10 @@ class _ImageViewerPageState extends State<ImageViewerPage>
         animation: routeAnim,
         builder: (context, child) {
           final rawT = disableAnimations ? 1.0 : routeAnim.value;
+          final exiting = routeAnim.status == AnimationStatus.reverse;
+          final useNonHeroFallback = exiting
+              ? !_hasHeroFor(_index)
+              : !_heroEntrance;
           final scrimT = Curves.easeOutCubic.transform(rawT.clamp(0.0, 1.0));
           final backdropAlpha = (scrimT * _dragBackdropFactor).clamp(0.0, 1.0);
           final chromeRouteOpacity = disableAnimations
@@ -1117,6 +1158,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
                 child: _wrapNonHeroEntrance(
                   rawT: rawT,
                   disableAnimations: disableAnimations,
+                  useFallback: useNonHeroFallback,
                   child: child!,
                 ),
               ),
@@ -1289,13 +1331,15 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     );
   }
 
-  /// 从无 Hero 入口（如正文「查看图片」文字链、私信图）打开时，走顺滑缩放 + 渐显兜底。
+  /// 从无 Hero 入口（如正文「查看图片」文字链、私信图）或比例未知、Hero 被禁用时，
+  /// 走顺滑缩放 + 渐显兜底。
   Widget _wrapNonHeroEntrance({
     required double rawT,
     required bool disableAnimations,
+    required bool useFallback,
     required Widget child,
   }) {
-    if (disableAnimations || _currentPic.heroTag.isNotEmpty || rawT >= 1.0) {
+    if (disableAnimations || !useFallback || rawT >= 1.0) {
       return child;
     }
     final curved = Curves.easeOutCubic.transform(rawT.clamp(0.0, 1.0));
@@ -1317,14 +1361,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
         pic.isLive && index == _index && _livePageIndex == index;
     final liveCtrl = isCurrentLive ? _liveController : null;
 
-    final knownAspect = pic.width > 0 && pic.height > 0
-        ? pic.width / pic.height
-        : (_resolvedAspects[index] ??
-              (liveCtrl != null &&
-                      liveCtrl.value.isInitialized &&
-                      liveCtrl.value.aspectRatio > 0
-                  ? liveCtrl.value.aspectRatio
-                  : null));
+    final knownAspect = _knownAspectAt(index);
 
     final longImage = knownAspect != null && LongImageFit.isLong(knownAspect);
 
@@ -1335,6 +1372,8 @@ class _ImageViewerPageState extends State<ImageViewerPage>
       alignment: longImage ? Alignment.topCenter : Alignment.center,
       onResolvedSize: (width, height) {
         if (width > 0 && height > 0) {
+          ImageAspectCache.remember(pic.thumb, width, height);
+          ImageAspectCache.remember(pic.large, width, height);
           _recordResolvedAspect(index, width / height);
         }
       },
@@ -1389,8 +1428,11 @@ class _ImageViewerPageState extends State<ImageViewerPage>
       child: imageLayer,
     );
     // 返回时只有当前页参与 Hero，避免系统边缘返回恰逢 PageView 停在两页之间时
-    // 两页各飞回一个缩略图。
-    heroWidget = HeroMode(enabled: index == _index, child: heroWidget);
+    // 两页各飞回一个缩略图；首帧比例未知时也不参与，避免目标矩形退化成全屏。
+    heroWidget = HeroMode(
+      enabled: index == _index && knownAspect != null,
+      child: heroWidget,
+    );
 
     Widget content = heroWidget;
 
