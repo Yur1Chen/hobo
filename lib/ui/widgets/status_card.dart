@@ -292,10 +292,6 @@ class StatusCard extends StatelessWidget {
               ? null
               : _handleQuotedLinkSegment,
         ),
-      if (status.visibility != null && !status.visibility!.isPublic) ...[
-        const SizedBox(height: 8),
-        _VisibilityTag(label: status.visibility!.label),
-      ],
       if (status.media.isNotEmpty && !hideMediaWhileExpanding) ...[
         const SizedBox(height: 10),
         StatusMediaView(
@@ -516,7 +512,7 @@ class _Header extends StatelessWidget {
         forceStrutHeight: true,
         leadingDistribution: TextLeadingDistribution.even,
       );
-      return Row(
+      final headerRow = Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Avatar(
@@ -615,6 +611,7 @@ class _Header extends StatelessWidget {
           ),
         ],
       );
+      return _withVisibilityAbove(headerRow);
     }
 
     // 详情页保留完整元数据（精确时间、机型来源、IP 属地与编辑历史胶囊）。
@@ -630,7 +627,7 @@ class _Header extends StatelessWidget {
       status.source,
       if (status.region.isNotEmpty) status.region,
     ]);
-    return Row(
+    final headerRow = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Avatar(
@@ -690,6 +687,22 @@ class _Header extends StatelessWidget {
             ],
           ),
         ),
+      ],
+    );
+    return _withVisibilityAbove(headerRow);
+  }
+
+  /// 可见范围标签（仅粉丝可见等）贴在头像与昵称行上方：
+  /// 列表和详情共用同一入口，两端位置与优先级始终一致。
+  Widget _withVisibilityAbove(Widget headerRow) {
+    final visibility = status.visibility;
+    if (visibility == null || visibility.isPublic) return headerRow;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _VisibilityTag(label: visibility.label),
+        const SizedBox(height: 6),
+        headerRow,
       ],
     );
   }

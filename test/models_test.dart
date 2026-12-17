@@ -49,6 +49,31 @@ void main() {
       expect(page.sinceId, '123');
     });
 
+    test('可见范围字段随 toJson 往返，信息流快照回读不丢仅粉丝可见', () {
+      final original = Status.from(
+        json('{"id":"7001","text":"仅粉丝可见","visible":{"type":10}}'),
+      );
+      expect(original, isNotNull);
+      expect(original!.visibility?.type, 10);
+      expect(original.visibility?.label, '仅粉丝可见');
+      expect(original.visibility?.isPublic, isFalse);
+
+      final cached = Status.from(original.toJson());
+      expect(cached, isNotNull);
+      expect(cached!.visibility?.type, 10);
+      expect(cached.visibility?.label, '仅粉丝可见');
+      expect(cached.visibility?.isPublic, isFalse);
+
+      // 接口只给 title 提示的旧形态也要原样保留标签。
+      final titleOnly = Status.from(
+        json('{"id":"7002","text":"好友圈","title":{"text":"好友圈"}}'),
+      );
+      final roundTrip = Status.from(titleOnly!.toJson());
+      expect(roundTrip, isNotNull);
+      expect(roundTrip!.visibility?.label, '好友圈');
+      expect(roundTrip.visibility?.isPublic, isFalse);
+    });
+
     test('pic_ids + pic_infos 兜底、视频与投票识别', () {
       final status = Status.from(json('''
       {

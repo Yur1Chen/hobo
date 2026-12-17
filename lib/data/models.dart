@@ -1106,6 +1106,7 @@ class Status {
         'page_pic': {'url': bigPic!.url, 'scheme': bigPic!.scheme},
       },
     };
+    final visibility = this.visibility;
     return {
       'id': id,
       'mid': mid,
@@ -1138,6 +1139,15 @@ class Status {
       'is_vote': isVote ? 1 : 0,
       'vote_id': voteId,
       if (voteInfo != null) 'vote_info': voteInfo!.toJson(),
+      // 续看快照 / 本地收藏 / 通知缓存都走 toJson，可见范围必须一起落盘，
+      // 否则回读后只剩 null，信息流看不到「仅粉丝可见」这类标签。
+      if (visibility != null) ...{
+        'visible': {
+          'type': visibility.type,
+          if (visibility.listId.isNotEmpty) 'list_id': visibility.listId,
+        },
+        'title': {'text': visibility.label},
+      },
       if (isLongText) 'isLongText': true,
     };
   }
