@@ -264,7 +264,9 @@ class _PressSurfaceState extends State<PressSurface>
     _fadeInInk();
   }
 
-  bool get _sparkling => Theme.of(context).platform == TargetPlatform.android;
+  // 关闭 Android 上每次点击长达 617ms 的过程噪声星点片元着色器，
+  // 保留轻量的墨水渐隐与按压缩放反馈，消除高刷屏点击帧抖动与长尾 Ticker。
+  bool get _sparkling => false;
 
   void _fadeInInk() {
     if (_inkHeld) {

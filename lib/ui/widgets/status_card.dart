@@ -407,28 +407,25 @@ class StatusCard extends StatelessWidget {
               ),
               width: 0.6,
             );
-      final cardShape = AppShape.all(hoboCardRadius).copyWith(side: borderSide);
-      final cardShadow = dark
-          ? null
-          : const [
-              BoxShadow(
-                color: Color(0x0A000000),
-                blurRadius: 8,
-                offset: Offset(0, 1),
-              ),
-            ];
+      final cardRadius = BorderRadius.circular(hoboCardRadius);
       if (hasRetweet) {
+        // 用标准圆角矩形 + ClipRRect 替代超椭圆外框/裁剪，并省掉列表每卡极淡的模糊投影，
+        // 底色、裁剪与细描边几何完全重合，降低信息流 120Hz 滚动期间的逐卡光栅开销。
         surface = DecoratedBox(
           decoration: ShapeDecoration(
             color: cardFill,
-            shape: AppShape.all(hoboCardRadius),
-            shadows: cardShadow,
+            shape: RoundedRectangleBorder(borderRadius: cardRadius),
           ),
           child: DecoratedBox(
             position: DecorationPosition.foreground,
-            decoration: ShapeDecoration(shape: cardShape),
-            child: ClipRSuperellipse(
-              borderRadius: BorderRadius.circular(hoboCardRadius),
+            decoration: ShapeDecoration(
+              shape: RoundedRectangleBorder(
+                borderRadius: cardRadius,
+                side: borderSide,
+              ),
+            ),
+            child: ClipRRect(
+              borderRadius: cardRadius,
               child: content,
             ),
           ),
@@ -437,8 +434,10 @@ class StatusCard extends StatelessWidget {
         surface = DecoratedBox(
           decoration: ShapeDecoration(
             color: cardFill,
-            shape: cardShape,
-            shadows: cardShadow,
+            shape: RoundedRectangleBorder(
+              borderRadius: cardRadius,
+              side: borderSide,
+            ),
           ),
           child: content,
         );

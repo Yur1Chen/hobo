@@ -1403,7 +1403,9 @@ class _FloatingNavigationBarState extends State<FloatingNavigationBar>
             refraction: crystalRefraction,
           )
         : LiquidGlassStyle.pill(colorScheme);
-    final warpLens = isCrystal ? crystalRefraction > 0.01 : ultra;
+    // Standard 档保留清透底栏与悬浮色散水滴镜片，但跳过第三层离屏 antiAliasWithSaveLayer
+    // 图标二次折射，避免按压拖动底栏时单帧触发多层 toImageSync 叠压。
+    final warpLens = isCrystal ? (ultra && crystalRefraction > 0.01) : ultra;
     final bar = _DockSurface(
       glass: glass,
       style: barGlassStyle,

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hobo/data/html_text.dart';
 import 'package:hobo/data/store.dart';
 import 'package:hobo/ui/widgets/common.dart';
+import 'package:hobo/ui/widgets/press_scale.dart';
 
 void main() {
   testWidgets('HoboSlideHidden 滑出完成后自动 Offstage，露出时立即恢复', (tester) async {
@@ -62,5 +63,37 @@ void main() {
     final second = parseWeiboHtml(sample);
     expect(identical(first, second), isTrue);
     expect(stripHtml(sample), '你好\n链接 @张三 & 哈哈');
+  });
+
+  testWidgets('PressScale 首次按压懒创建控制器不触发子组件重建', (tester) async {
+    var childBuilds = 0;
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(size: Size(400, 800)),
+        child: Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: PressScale(
+              holdDelay: Duration.zero,
+              child: Builder(
+                builder: (_) {
+                  childBuilds++;
+                  return const SizedBox(width: 100, height: 100);
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(childBuilds, 1);
+
+    final gesture = await tester.startGesture(const Offset(200, 400));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(childBuilds, 1);
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(childBuilds, 1);
   });
 }

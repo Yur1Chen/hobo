@@ -48,6 +48,8 @@ class _PressScaleState extends State<PressScale>
   static const _cancelSlop = 10.0;
 
   /// 懒创建：列表里几十张未按住的卡片/图片不需要提前分配 Ticker 与 AnimationController。
+  /// 用独立的 [_progress] 驱动 [AnimatedBuilder]，首次按压懒创建控制器时零 setState 重建。
+  final ValueNotifier<double> _progress = ValueNotifier<double>(0.0);
   AnimationController? _press;
   CurvedAnimation? _curve;
 
@@ -58,6 +60,10 @@ class _PressScaleState extends State<PressScale>
   double _pixels = 0;
   double _downPixels = 0;
 
+  void _syncProgress() {
+    _progress.value = _curve?.value ?? 0.0;
+  }
+
   AnimationController _ensureController() {
     final existing = _press;
     if (existing != null) return existing;
@@ -66,9 +72,12 @@ class _PressScaleState extends State<PressScale>
       duration: _down,
       reverseDuration: _up,
     );
+    final curve = CurvedAnimation(
+      parent: controller,
+      curve: Curves.easeOutCubic,
+    )..addListener(_syncProgress);
     _press = controller;
-    _curve = CurvedAnimation(parent: controller, curve: Curves.easeOutCubic);
-    if (mounted) setState(() {});
+    _curve = curve;
     return controller;
   }
 
@@ -89,8 +98,10 @@ class _PressScaleState extends State<PressScale>
   void dispose() {
     _hold?.cancel();
     _detachScroll();
+    _curve?.removeListener(_syncProgress);
     _curve?.dispose();
     _press?.dispose();
+    _progress.dispose();
     super.dispose();
   }
 
@@ -152,7 +163,6 @@ class _PressScaleState extends State<PressScale>
 
   @override
   Widget build(BuildContext context) {
-    final curve = _curve;
     // 始终保持 AnimatedBuilder -> Transform.scale 节点结构稳定，
     // 避免首次按压懒创建控制器时卸载重挂内部 Hero / RemoteImage 子树。
     return Listener(
@@ -161,9 +171,9 @@ class _PressScaleState extends State<PressScale>
       onPointerUp: (_) => _release(),
       onPointerCancel: (_) => _release(),
       child: AnimatedBuilder(
-        animation: curve ?? kAlwaysDismissedAnimation,
+        animation: _progress,
         builder: (context, child) {
-          final value = curve?.value ?? 0.0;
+          final value = _progress.value;
           return Transform.scale(
             scale: 1 - (1 - widget.scale) * value,
             child: child,

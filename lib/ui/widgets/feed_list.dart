@@ -432,8 +432,9 @@ class _StatusListState extends State<StatusList> {
         // 仍更新 _lastPixels，只是不对 chrome 回报这一跳变。
       } else if (shortList) {
         widget.onScroll?.call(0, true, false);
-      } else if (delta.abs() > 0.5) {
+      } else if (dragging ? delta.abs() > 0.05 : delta.abs() > 0.5) {
         // 顶部 24dp 内视为仍在顶栏安全区，自动保持露出，兼顾防露空与起步跟手。
+        // 120Hz 下慢速手指滑动单帧位移常低于 0.5dp，拖动期间放宽至 0.05dp 保证丝滑跟手。
         widget.onScroll?.call(delta, pixels <= 24, dragging);
       }
     } else if (notification is ScrollEndNotification) {

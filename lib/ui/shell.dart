@@ -251,12 +251,11 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
               blurEffects && dockGlassStyle == DockGlassPreset.crystal,
           glassStyle: glassStyle,
           // 滚动隐藏只对底栏有意义：侧栏收起来等于把导航收没了。
-          // 纯位移 + 渐隐（不做缩放），保持 LiquidGlass 采样尺寸恒定，
-          // 避免底栏滑出过程中每帧重建 Impeller 离屏纹理。
+          // 纯位移（不做缩放与逐帧 OpacityLayer 离屏渐隐），与顶栏一致并避免滑出期间
+          // 每帧叠加 saveLayer 与 Impeller 离屏纹理重建。
           dockWrapper: (context, dock) => HoboChromeReveal(
             chrome: context.read<ChromeController>(),
             hiddenOffset: const Offset(0, 1),
-            fade: true,
             child: dock,
           ),
         ),

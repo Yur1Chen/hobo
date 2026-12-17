@@ -145,6 +145,21 @@ void main() {
       expect(host.controller.page, closeTo(0, 0.01));
     });
 
+    testWidgets('手指拖动期间 1:1 实时跟手，无弹簧滞后', (tester) async {
+      final host = await _pumpHost(tester);
+      final gesture = await tester.startGesture(const Offset(400, 300));
+      await gesture.moveBy(const Offset(-20, 0));
+      await tester.pump();
+      final before = host.controller.page;
+      await gesture.moveBy(const Offset(-200, 0));
+      await tester.pump();
+      // 宽度 800，左拖 200 立即前进 0.25 页，无需等待额外帧追赶。
+      expect(host.controller.page - before, closeTo(0.25, 0.01));
+
+      await gesture.up();
+      await tester.pumpAndSettle();
+    });
+
     testWidgets('系统关闭动画时直接落位', (tester) async {
       final host = await _pumpHost(tester, disableAnimations: true);
       await tester.drag(find.byType(HoboPager), const Offset(-500, 0));

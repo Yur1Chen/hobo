@@ -93,15 +93,12 @@ class HoboPagerController extends ChangeNotifier {
     _dragOrigin = _pos.target;
   }
 
-  /// 跟手：位置直接写进来（单位是页），两端外侧走橡皮筋阻尼。
+  /// 跟手：手指拖动时直接 1:1 贴指位移（两端外侧保留橡皮筋阻尼），
+  /// 避免在 120Hz 屏幕上叠加跟手弹簧造成的滞后感；松手后再由 [endDrag] 走物理弹簧。
   void dragTo(double page, {double velocity = 0, bool animate = true}) {
     _dragging = true;
-    final target = _rubberBand(page);
-    if (!animate) {
-      _pos.jumpTo(target.clamp(0.0, maxPage));
-      return;
-    }
-    _pos.springTo(target, followSpring, initialVelocity: velocity);
+    final target = animate ? _rubberBand(page) : page.clamp(0.0, maxPage);
+    _pos.jumpTo(target);
   }
 
   /// 松手落格：按手速做一点惯性投影。返回落到的页。
@@ -271,7 +268,6 @@ class _HoboPagerState extends State<HoboPager> {
     _dragDistance += details.delta.dx;
     widget.controller.dragTo(
       _dragFrom - _dragDistance / _width,
-      velocity: -details.delta.dx * 60 / _width,
       animate: !_disableAnimations,
     );
   }

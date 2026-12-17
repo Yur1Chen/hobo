@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -17,8 +16,9 @@ import 'data/store.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // 开启触控事件重采样，对齐高刷屏幕的 VSync 节拍，消除手指跟手拖动时的细碎抖动。
-  GestureBinding.instance.resamplingEnabled = true;
+  // 保持触控事件直通（不开启 resamplingEnabled）：
+  // 120Hz 高刷 + 240Hz/480Hz 触控采样手机（如小米 13 Pro）开启 Flutter 重采样
+  // 会引入固定负偏移缓冲（约 1~2 帧延迟），导致跟手发粘、甩动速度偏沉。
   // 适度调高内存图片缓存上限，减少多图微博信息流反复滑动时的纹理驱逐与重复解码。
   PaintingBinding.instance.imageCache
     ..maximumSize = 1500

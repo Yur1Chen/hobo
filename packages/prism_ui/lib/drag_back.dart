@@ -13,9 +13,10 @@ import 'package:prism_ui/motion.dart';
 /// velocity over the 0.35 s left of the transition reaches 0.4665 of the
 /// width, and lets go on a spring a flick past 1.5 widths a second speeds
 /// up 4.25 times, ramping in from one.
+// 收紧跟手弹簧与起手死区：在 120Hz 触屏上避免 80ms 弹性拖尾与 30dp 过长起手迟滞，
+// 保持贴指跟手同时保留松手后的自然惯性回弹。
 final _followSpring = SpringDescription.withDurationAndBounce(
-  duration: const Duration(milliseconds: 80),
-  bounce: 0.15,
+  duration: const Duration(milliseconds: 36),
 );
 final _releaseSpring = SpringDescription.withDurationAndBounce(
   duration: const Duration(milliseconds: 300),
@@ -26,7 +27,7 @@ const double _popLead = 0.35;
 const double _flickSpeed = 1.5;
 const double _flickRampStart = 1;
 const double _flickBoost = 4.25;
-const double _touchSlop = 30;
+const double _touchSlop = 20;
 const double _rubberStiffness = 0.55;
 const double _rubberReach = 0.5;
 const double _dragEdge = 1e-6;

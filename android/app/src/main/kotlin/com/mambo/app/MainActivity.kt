@@ -9,6 +9,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.net.ConnectivityManager
@@ -17,16 +18,22 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
+import android.view.Surface
+import android.view.SurfaceHolder
 import android.webkit.CookieManager
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterSurfaceView
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -65,6 +72,26 @@ class MainActivity : FlutterActivity() {
     private var pendingSaveFailure: ((String) -> Unit)? = null
     private var soundPool: SoundPool? = null
     private var refreshSoundId = 0
+    private var flutterSurfaceViewRef: WeakReference<FlutterSurfaceView>? = null
+    private var targetRefreshRate = 0f
+    private var lastXiaomiOverrideAtMs = 0L
+
+    private val surfaceRateCallback = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) {
+            applySurfaceFrameRate(holder.surface, targetRefreshRate)
+        }
+
+        override fun surfaceChanged(
+            holder: SurfaceHolder,
+            format: Int,
+            width: Int,
+            height: Int,
+        ) {
+            applySurfaceFrameRate(holder.surface, targetRefreshRate)
+        }
+
+        override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
+    }
 
     private val cookieUrls = linkedMapOf(
         "https://m.weibo.cn" to ".weibo.cn",
@@ -83,7 +110,30 @@ class MainActivity : FlutterActivity() {
         requestHighRefreshRate()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            requestHighRefreshRate()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        requestHighRefreshRate()
+    }
+
+    override fun onFlutterSurfaceViewCreated(flutterSurfaceView: FlutterSurfaceView) {
+        super.onFlutterSurfaceViewCreated(flutterSurfaceView)
+        flutterSurfaceViewRef?.get()?.holder?.removeCallback(surfaceRateCallback)
+        flutterSurfaceViewRef = WeakReference(flutterSurfaceView)
+        val holder = flutterSurfaceView.holder
+        holder.addCallback(surfaceRateCallback)
+        applySurfaceFrameRate(holder.surface, targetRefreshRate)
+    }
+
     override fun onDestroy() {
+        flutterSurfaceViewRef?.get()?.holder?.removeCallback(surfaceRateCallback)
+        flutterSurfaceViewRef = null
         soundPool?.release()
         soundPool = null
         refreshSoundId = 0
@@ -132,18 +182,49 @@ class MainActivity : FlutterActivity() {
                 }
                 .maxByOrNull { it.refreshRate }
             if (bestMode != null) {
+                targetRefreshRate = bestMode.refreshRate
                 val attrs = window.attributes
-                // 必须比较窗口的 preferredDisplayModeId，而不是当前 display mode：
-                // 冷启动/触摸加速瞬间系统可能临时已在 120Hz，此时 currentMode 已等于
-                // bestMode；若因此跳过写入窗口偏好，加速结束后系统会回落到 60Hz。
-                if (attrs.preferredDisplayModeId != bestMode.modeId) {
+                // 同时写入 preferredDisplayModeId 与 preferredRefreshRate：
+                // Android 12+ / HyperOS LTPO 面板在仅设 modeId 时容易在退出视频、
+                // 弹窗或返回桌面后再回来时掉回 60Hz，显式补齐帧率偏好更稳。
+                val modeChanged = attrs.preferredDisplayModeId != bestMode.modeId
+                val rateChanged = abs(attrs.preferredRefreshRate - bestMode.refreshRate) > 0.5f
+                if (modeChanged || rateChanged) {
                     attrs.preferredDisplayModeId = bestMode.modeId
+                    attrs.preferredRefreshRate = bestMode.refreshRate
                     window.attributes = attrs
                 }
+                applySurfaceFrameRate(
+                    flutterSurfaceViewRef?.get()?.holder?.surface,
+                    bestMode.refreshRate,
+                )
                 requestXiaomiHighRefreshRate(bestMode.refreshRate.roundToInt())
             }
         } catch (_: Throwable) {
             // 个别定制 ROM 若不支持动态切档则安全回退系统默认。
+        }
+    }
+
+    /**
+     * 通过 Android 11+/12+ 的 Surface.setFrameRate 直接向 SurfaceFlinger 投票申请高刷，
+     * 使用 DEFAULT + ONLY_IF_SEAMLESS，确保空闲时 LTPO 仍可自动降频省电、
+     * 滑动与动画期间立即锁定 120Hz，且不触发黑屏闪切。
+     */
+    private fun applySurfaceFrameRate(surface: Surface?, fps: Float) {
+        if (surface == null || !surface.isValid || fps <= 60f) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                surface.setFrameRate(
+                    fps,
+                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                )
+            } else {
+                surface.setFrameRate(fps, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            }
+        } catch (_: Throwable) {
+            // 部分 ROM 对 Surface 帧率投票有额外限制时静默回退窗口级偏好。
         }
     }
 
@@ -160,6 +241,9 @@ class MainActivity : FlutterActivity() {
         if (maker != "xiaomi" && brand != "xiaomi" && brand != "redmi" && brand != "poco") {
             return
         }
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastXiaomiOverrideAtMs < 2000L) return
+        lastXiaomiOverrideAtMs = now
         try {
             val intent = Intent("com.xiaomi.joyose.OVERRIDE_GAME_FRESHRATE").apply {
                 setPackage("com.miui.powerkeeper")

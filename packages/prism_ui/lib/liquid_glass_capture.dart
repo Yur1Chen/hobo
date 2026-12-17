@@ -61,6 +61,13 @@ class LiquidGlassHost extends StatelessWidget {
   @visibleForTesting
   static bool? debugCarryBandsOverride;
 
+  /// Overrides the minimum interval between live backdrop recaptures in
+  /// [LiquidGlassQuality.standard]. Null uses 24ms (~40Hz) in release/profile
+  /// builds so 120Hz scrolling avoids per-frame synchronous `toImageSync`
+  /// stalls while still snapping cleanly when motion stops.
+  @visibleForTesting
+  static Duration? debugMinCaptureIntervalOverride;
+
   /// How many panes hold a capture, under a host or not.
   @visibleForTesting
   static int get debugHeldCaptures => _LiquidGlassLayer._capturesHeld;
@@ -436,11 +443,48 @@ class _LiquidGlassHostLayer extends ContainerLayer {
   LiquidGlassQuality quality = LiquidGlassQuality.ultra;
   Rect bounds = Rect.zero;
 
-  final _atlases = <({ui.Image image, List<_Band> bands})>[];
+  final _atlases = <({ui.Image image, List<_Band> bands, Duration? capturedAt})>[];
+  Timer? _settleTimer;
+  Duration? _pendingSettleDelay;
 
   // A pane that leaves the tree but lives on, as under a route that covers it,
   // would hold the atlas it last drew from until it painted again.
   var _panes = <_LiquidGlassLayer>{};
+
+  Duration get _minCaptureInterval {
+    if (quality != LiquidGlassQuality.standard) {
+      return Duration.zero;
+    }
+    return LiquidGlassHost.debugMinCaptureIntervalOverride ??
+        ((kReleaseMode || kProfileMode)
+            ? const Duration(milliseconds: 24)
+            : Duration.zero);
+  }
+
+  void _cancelSettleCapture() {
+    _settleTimer?.cancel();
+    _settleTimer = null;
+    _pendingSettleDelay = null;
+  }
+
+  void _scheduleSettleCapture(Duration delay) {
+    if (_settleTimer != null &&
+        _pendingSettleDelay != null &&
+        _pendingSettleDelay! <= delay) {
+      return;
+    }
+    _settleTimer?.cancel();
+    _pendingSettleDelay = delay;
+    _settleTimer = Timer(delay, () {
+      _settleTimer = null;
+      _pendingSettleDelay = null;
+      if (!attached) {
+        return;
+      }
+      markNeedsAddToScene();
+      SchedulerBinding.instance.scheduleFrame();
+    });
+  }
 
   @override
   void addToScene(ui.SceneBuilder builder) {
@@ -460,7 +504,14 @@ class _LiquidGlassHostLayer extends ContainerLayer {
   }
 
   @override
+  void detach() {
+    _cancelSettleCapture();
+    super.detach();
+  }
+
+  @override
   void dispose() {
+    _cancelSettleCapture();
     for (final pane in _panes) {
       pane._dropCaptured();
     }
@@ -513,22 +564,32 @@ class _LiquidGlassHostLayer extends ContainerLayer {
     }
     var snapshots = 0;
     var keptBands = 0;
+    Duration? settleDelay;
     for (var level = 0; level < levels; level++) {
       final members = [
         for (final entry in placed)
           if (entry.level == level) entry,
       ];
-      final (:atlas, :taken, :kept) = _snapshot(level, [
+      final (:atlas, :taken, :kept, :retryAfter) = _snapshot(level, [
         for (final entry in members) ...[entry, ?entry.haze],
       ]);
       if (taken) {
         snapshots++;
         keptBands += kept;
       }
+      if (retryAfter != null &&
+          (settleDelay == null || retryAfter < settleDelay)) {
+        settleDelay = retryAfter;
+      }
       for (final entry in members) {
         entry.atlas = atlas;
         _publish(entry, atlas);
       }
+    }
+    if (settleDelay != null) {
+      _scheduleSettleCapture(settleDelay);
+    } else {
+      _cancelSettleCapture();
     }
     while (_atlases.length > levels) {
       _atlases.removeLast().image.dispose();
@@ -636,18 +697,22 @@ class _LiquidGlassHostLayer extends ContainerLayer {
     final captured = !hazed && hold != null && pane.program != null
         ? math.min(blur, pane.holdFrost ?? blur)
         : blur;
-    // Standard 档在高分屏（如 2K/3.5x-4x DPR）上将背景采集密度封顶在 2.0x，
-    // 并将单边上限收紧至 1024，大幅降低每帧 picture.toImageSync 的带宽与光栅耗时。
-    // 密度下限不能突破 _captureFrost：否则小 blur / 过渡态会把 frost 压到 2 texel 以下，
-    // 暗色玻璃下文字会重新出现块状伪影。
+    // Standard 档在高分屏（如 2K/3.5x-4x DPR）上将背景采集单边收紧至 768，
+    // 有模糊时采集密度封顶在 2.0x（同时不突破 _captureFrost 下界，避免暗色文字块状伪影）；
+    // 无模糊（如清透水晶玻璃 0% 磨砂 / 悬浮镜片）不再受 frostFloor=0 牵连退回 1.0x 原生 2K，
+    // 统一封顶在 1.5x，将每帧 picture.toImageSync 的像素量压低 4~5 倍。
     final maxSide = quality == LiquidGlassQuality.standard
-        ? 1024.0
+        ? 768.0
         : _maxCaptureSide;
     final frostFloor = captured * stretch * devicePixelRatio / _captureFrost;
-    final densityDivisor =
-        quality == LiquidGlassQuality.standard && devicePixelRatio > 2.0
-        ? math.min(devicePixelRatio / 2.0, math.max(1.0, frostFloor))
-        : 1.0;
+    final double densityDivisor;
+    if (quality == LiquidGlassQuality.standard && devicePixelRatio > 2.0) {
+      densityDivisor = captured * stretch > 0
+          ? math.min(devicePixelRatio / 2.0, math.max(1.0, frostFloor))
+          : devicePixelRatio / 1.5;
+    } else {
+      densityDivisor = 1.0;
+    }
     final sideDivisor = (longest / maxSide).ceilToDouble();
     final desired = math.max(
       densityDivisor,
@@ -714,7 +779,7 @@ class _LiquidGlassHostLayer extends ContainerLayer {
     return true;
   }
 
-  ({ui.Image atlas, bool taken, int kept}) _snapshot(
+  ({ui.Image atlas, bool taken, int kept, Duration? retryAfter}) _snapshot(
     int level,
     List<_Behind> members,
   ) {
@@ -727,9 +792,10 @@ class _LiquidGlassHostLayer extends ContainerLayer {
       );
     }
     double step(double extent) => (extent / _atlasStep).ceil() * _atlasStep;
-    final bands = <_Band>[];
-    final pictures = <ui.Picture>[];
+    final layoutBands =
+        <({Rect rect, double sigma, List<_Behind> entries})>[];
     var top = 0.0;
+    var maxWidth = 0.0;
     for (final entries in classes.values) {
       var bottom = 0.0;
       var width = 0.0;
@@ -739,8 +805,65 @@ class _LiquidGlassHostLayer extends ContainerLayer {
         width = math.max(width, entry.texels.width);
       }
       final rect = Rect.fromLTWH(0, top, step(width), step(bottom));
-      final sigma = entries.first.blurSigma;
+      layoutBands.add((
+        rect: rect,
+        sigma: entries.first.blurSigma,
+        entries: entries,
+      ));
+      maxWidth = math.max(maxWidth, rect.width);
+      top = rect.bottom;
+    }
+    final size = Size(maxWidth, top);
+    final previous = level < _atlases.length ? _atlases[level] : null;
+    final last = previous?.bands ?? const <_Band>[];
+    final minInterval = _minCaptureInterval;
+    final now = SchedulerBinding.instance.currentFrameTimeStamp;
+    if (minInterval > Duration.zero &&
+        previous != null &&
+        previous.capturedAt != null &&
+        previous.image.width == size.width &&
+        previous.image.height == size.height &&
+        last.length == layoutBands.length &&
+        now >= previous.capturedAt! &&
+        now - previous.capturedAt! < minInterval &&
+        layoutBands.indexed.every(
+          (band) =>
+              band.$2.rect == last[band.$1].rect &&
+              band.$2.sigma == last[band.$1].sigma &&
+              band.$2.entries.length == last[band.$1].slots.length &&
+              band.$2.entries.indexed.every(
+                (e) =>
+                    e.$2.slot == last[band.$1].slots[e.$1] &&
+                    e.$2.place == last[band.$1].places[e.$1] &&
+                    e.$2.texelsPerDp == last[band.$1].scales[e.$1],
+              ),
+        )) {
+      for (final (bandIndex, band) in layoutBands.indexed) {
+        final prevVeils = last[bandIndex].veils;
+        for (final (entryIndex, entry) in band.entries.indexed) {
+          entry.veil = prevVeils[entryIndex];
+        }
+      }
+      final remaining = minInterval - (now - previous.capturedAt!);
+      return (
+        atlas: previous.image,
+        taken: false,
+        kept: 0,
+        retryAfter: remaining + const Duration(milliseconds: 4),
+      );
+    }
+
+    final bands = <_Band>[];
+    final pictures = <ui.Picture>[];
+    for (final layout in layoutBands) {
+      final rect = layout.rect;
+      final sigma = layout.sigma;
+      final entries = layout.entries;
       final drawn = <Object?>[sigma, rect.size];
+      final slots = <Rect>[];
+      final places = <Rect>[];
+      final scales = <double>[];
+      final veils = <Color>[];
       final recorder = ui.PictureRecorder();
       // Impeller scales a wide blur to what its layer covers (architecture.md).
       final canvas = Canvas(recorder)
@@ -756,6 +879,9 @@ class _LiquidGlassHostLayer extends ContainerLayer {
           ..add(place)
           ..add(entry.slot)
           ..addAll(entry.rootToHost.storage);
+        slots.add(entry.slot);
+        places.add(entry.place);
+        scales.add(entry.texelsPerDp);
         canvas
           ..save()
           ..clipRect(place)
@@ -764,18 +890,20 @@ class _LiquidGlassHostLayer extends ContainerLayer {
           ..translate(-entry.slot.left, -entry.slot.top)
           ..transform(entry.rootToHost.storage);
         entry.veil = _Replay(canvas, drawn, entry).run();
+        veils.add(entry.veil);
         canvas.restore();
       }
-      bands.add((rect: rect, sigma: sigma, drawn: drawn));
+      bands.add((
+        rect: rect,
+        sigma: sigma,
+        drawn: drawn,
+        slots: slots,
+        places: places,
+        scales: scales,
+        veils: veils,
+      ));
       pictures.add(recorder.endRecording());
-      top = rect.bottom;
     }
-    final size = Size(
-      bands.fold(0.0, (width, band) => math.max(width, band.rect.width)),
-      top,
-    );
-    final previous = level < _atlases.length ? _atlases[level] : null;
-    final last = previous?.bands ?? const <_Band>[];
     if (previous != null &&
         previous.image.width == size.width &&
         previous.image.height == size.height &&
@@ -788,7 +916,7 @@ class _LiquidGlassHostLayer extends ContainerLayer {
       for (final picture in pictures) {
         picture.dispose();
       }
-      return (atlas: previous.image, taken: false, kept: 0);
+      return (atlas: previous.image, taken: false, kept: 0, retryAfter: null);
     }
     // Skia keeps what an image was drawn from for as long as the image lives,
     // so a capture copied from the last would hold every one before it.
@@ -846,13 +974,14 @@ class _LiquidGlassHostLayer extends ContainerLayer {
     final picture = recorder.endRecording();
     final image = picture.toImageSync(size.width.toInt(), size.height.toInt());
     picture.dispose();
+    final record = (image: image, bands: bands, capturedAt: now);
     if (previous == null) {
-      _atlases.add((image: image, bands: bands));
+      _atlases.add(record);
     } else {
       previous.image.dispose();
-      _atlases[level] = (image: image, bands: bands);
+      _atlases[level] = record;
     }
-    return (atlas: image, taken: true, kept: kept);
+    return (atlas: image, taken: true, kept: kept, retryAfter: null);
   }
 
   void _publish(_Behind entry, ui.Image atlas) {
@@ -912,7 +1041,15 @@ typedef _Placement = ({
   double blurSigma,
 });
 
-typedef _Band = ({Rect rect, double sigma, List<Object?> drawn});
+typedef _Band = ({
+  Rect rect,
+  double sigma,
+  List<Object?> drawn,
+  List<Rect> slots,
+  List<Rect> places,
+  List<double> scales,
+  List<Color> veils,
+});
 
 bool _encloses(Rect outer, Rect inner) =>
     outer.left <= inner.left &&

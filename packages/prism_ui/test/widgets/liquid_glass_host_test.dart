@@ -582,6 +582,67 @@ void main() {
     expect(pane.scale, closeTo(2.0, 1e-9));
   });
 
+  testWidgets('the standard tier caps unblurred high-DPR capture at 1.5x', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 3.5;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const clearGlass = LiquidGlassStyle(tint: Colors.transparent, blur: 0);
+    await tester.pumpWidget(
+      _app(
+        Stack(
+          children: [
+            const Positioned.fill(child: ColoredBox(color: _red)),
+            _pane(const Rect.fromLTWH(40, 40, 200, 80), style: clearGlass),
+          ],
+        ),
+        quality: LiquidGlassQuality.standard,
+      ),
+    );
+
+    final pane = _capture().panes.single;
+    expect(pane.scale, closeTo(1.5, 1e-9));
+  });
+
+  testWidgets('the standard tier throttles 120Hz captures and settles on stop', (
+    tester,
+  ) async {
+    LiquidGlassHost.debugMinCaptureIntervalOverride = const Duration(
+      milliseconds: 24,
+    );
+    addTearDown(() => LiquidGlassHost.debugMinCaptureIntervalOverride = null);
+
+    Widget scene(Color bg) => _app(
+      Stack(
+        children: [
+          Positioned.fill(child: ColoredBox(color: bg)),
+          _pane(
+            const Rect.fromLTWH(40, 40, 120, 80),
+            style: const LiquidGlassStyle(tint: Colors.transparent, blur: 0),
+          ),
+        ],
+      ),
+      quality: LiquidGlassQuality.standard,
+    );
+
+    await tester.pumpWidget(scene(_red));
+    expect(_capture().snapshots, 1);
+
+    // 8ms later (120Hz intermediate frame): backdrop changed, but recapture is throttled.
+    await tester.pumpWidget(scene(_green), duration: const Duration(milliseconds: 8));
+    expect(_capture().snapshots, 0);
+
+    // Another 8ms later (16ms elapsed < 24ms): still throttled.
+    await tester.pumpWidget(scene(_blue), duration: const Duration(milliseconds: 8));
+    expect(_capture().snapshots, 0);
+
+    // Once motion stops and settle timer fires, final frame captures the exact blue backdrop.
+    await tester.pumpAndSettle();
+    final settled = _capture();
+    expect(settled.snapshots, 1);
+    expect(await _behind(tester, settled.panes.single, const Offset(80, 80)), _blue);
+  });
+
   testWidgets('a pane under a layer of its own reads only that layer', (
     tester,
   ) async {

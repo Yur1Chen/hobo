@@ -378,6 +378,16 @@ FeedPage parseContainerPage(
   return page;
 }
 
+/// 访客 cookie 失效时，`m.weibo.cn/api/feed/trendtop` 会回 HTTP 200 + `ok:1`
+/// 但 `data.statuses` 是 `false`（正常空列表是 `[]`），既不是 432 也不是
+/// `ok:-100`。命中这种响应时访客身份需要重领一次。
+bool isGuestStatusesRejected(Map<String, dynamic> root) {
+  if (root.intOf('ok', 1) != 1) return false;
+  final data = root.obj('data');
+  if (data == null || !data.has('statuses')) return false;
+  return data.arr('statuses') == null;
+}
+
 /// 网页版推荐流（`ajax/feed/hottimeline`）响应 → 信息流页。
 ///
 /// `page` 是本次请求的 `max_id`（从 0 开始）；非空列表时下一页游标为 `page + 1`。
@@ -561,7 +571,24 @@ class Repo extends ChangeNotifier {
       if (e.code != 432) rethrow;
       root = null;
     }
-    if (root != null && root.intOf('ok', 1) != -100) return root;
+    if (root != null && root.intOf('ok', 1) != -100) {
+      if (!isGuestStatusesRejected(root)) return root;
+      // 失效访客 cookie 的另一种形态：HTTP 200 + ok:1 + data.statuses:false。
+      // 这种响应自带 Set-Cookie，会先把 visitorCookie 改成合并后的旧身份，
+      // 所以这里必须显式重领；领不到新身份就按空页原样返回。
+      Api.cache?.invalidate(url, first);
+      final updated = await _renewVisitor();
+      if (updated == null || updated == first) return root;
+      final retried = await Api.get(url, updated, force: true);
+      if (isGuestStatusesRejected(retried)) {
+        Api.cache?.invalidate(url, updated);
+      }
+      if (retried.intOf('ok', 1) == -100) {
+        if (returnGuestLoginRequired) return retried;
+        throw ApiException(_guestBlocked);
+      }
+      return retried;
+    }
     final fresh = await _visitorFor(first);
     if (fresh == first) {
       if (returnGuestLoginRequired && root != null) return root;
@@ -584,6 +611,24 @@ class Repo extends ChangeNotifier {
         DateTime.now().millisecondsSinceEpoch - _visitorAt < _visitorRetryMs) {
       return Future.value(current);
     }
+    return _fetchNewVisitor();
+  }
+
+  /// 失效访客 cookie 需要重领：绕过「current != stale 直接复用」的短路
+  /// （被拒响应的 Set-Cookie 会先把 visitorCookie 改成合并后的旧身份），
+  /// 仍受 60 秒冷却限制，避免刷接口；冷却中返回 null。
+  Future<String?> _renewVisitor() {
+    final pending = _visitorPending;
+    if (pending != null) return pending;
+    final current = visitorCookie;
+    if (current != null &&
+        DateTime.now().millisecondsSinceEpoch - _visitorAt < _visitorRetryMs) {
+      return Future.value(null);
+    }
+    return _fetchNewVisitor();
+  }
+
+  Future<String> _fetchNewVisitor() {
     final future = () async {
       try {
         final fresh = await Api.genVisitor();
