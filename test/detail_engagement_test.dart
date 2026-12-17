@@ -83,6 +83,7 @@ class _FakeDetailRepo extends Repo {
   Future<CommentPage> comments(
     String id, {
     required String mid,
+    String uid = '',
     CommentSort sort = CommentSort.hot,
     String? maxId,
     int maxIdType = 0,

@@ -153,14 +153,16 @@ class MainActivity : FlutterActivity() {
                         "inject" -> {
                             @Suppress("UNCHECKED_CAST")
                             val cookies = call.argument<Map<String, String>>("cookies").orEmpty()
+                            replaceCookies(cookies) { result.success(null) }
+                        }
+                        "plant" -> {
+                            @Suppress("UNCHECKED_CAST")
+                            val cookies = call.argument<Map<String, String>>("cookies").orEmpty()
                             plant(cookies)
                             result.success(null)
                         }
                         "clear" -> {
-                            val manager = CookieManager.getInstance()
-                            manager.removeAllCookies(null)
-                            manager.flush()
-                            result.success(null)
+                            clearCookies { result.success(null) }
                         }
                         else -> result.notImplemented()
                     }
@@ -745,16 +747,66 @@ class MainActivity : FlutterActivity() {
         return out
     }
 
+    private fun clearCookies(onComplete: () -> Unit) {
+        val manager = CookieManager.getInstance()
+        manager.removeAllCookies {
+            manager.flush()
+            runOnUiThread { onComplete() }
+        }
+    }
+
+    private fun replaceCookies(cookies: Map<String, String>, onComplete: () -> Unit) {
+        val manager = CookieManager.getInstance()
+        manager.removeAllCookies {
+            if (cookies.isNotEmpty()) {
+                plant(cookies)
+            } else {
+                manager.flush()
+            }
+            runOnUiThread { onComplete() }
+        }
+    }
+
+    private fun cookieTargetUrl(domain: String): String {
+        val trimmed = domain.trim()
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            return trimmed
+        }
+        val host = trimmed.trimStart('.')
+        return if (host.isEmpty()) "https://m.weibo.cn" else "https://$host"
+    }
+
+    private fun formatCookieLine(domain: String, line: String): String {
+        val trimmed = line.trim()
+        val lower = trimmed.lowercase()
+        val sb = StringBuilder(trimmed)
+        if (!lower.contains("; domain=") && !lower.contains(";domain=")) {
+            val cleanDomain = domain.trim()
+            if (cleanDomain.startsWith('.')) {
+                sb.append("; Domain=").append(cleanDomain)
+            }
+        }
+        if (!lower.contains("; path=") && !lower.contains(";path=")) {
+            sb.append("; Path=/")
+        }
+        return sb.toString()
+    }
+
     private fun plant(cookies: Map<String, String>) {
         if (cookies.isEmpty()) return
         val manager = CookieManager.getInstance()
         manager.setAcceptCookie(true)
         for ((domain, value) in cookies) {
+            val url = cookieTargetUrl(domain)
             val lines = value.split('\n').filter { it.isNotBlank() }
             if (lines.isEmpty()) {
-                manager.setCookie(domain, value)
+                if (value.isNotBlank()) {
+                    manager.setCookie(url, formatCookieLine(domain, value))
+                }
             } else {
-                for (line in lines) manager.setCookie(domain, line)
+                for (line in lines) {
+                    manager.setCookie(url, formatCookieLine(domain, line))
+                }
             }
         }
         manager.flush()

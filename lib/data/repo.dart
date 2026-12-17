@@ -37,7 +37,8 @@ const _groupFeedPageSize = 25;
 const _relationPageSize = 20;
 const _specialScanPages = 4;
 const _specialPageSize = 12;
-const _specialDirectUsers = 5;
+const _specialDirectMaxUsers = 15;
+const _specialMembersMaxPages = 10;
 const _specialRefreshBudgetMs = 15000;
 const _visitorRetryMs = 60000;
 const _tagFeedConcurrency = 4;
@@ -58,16 +59,34 @@ const _favoriteDestroyUrl = 'https://weibo.com/ajax/statuses/destoryFavorites';
 const _favoriteReferer = 'https://weibo.com/fav';
 
 /// 写操作被微博风控拦下、要求先过人机验证（`ok:0` + `error_type:captcha`，
-/// 或消息里明确要求验证）。界面收到它后弹出图片验证码，再把用户输入的
-/// 字符作为 `_code` 随原请求重发；验证通过才能继续原来的操作。
+/// 或消息里明确要求验证）。现代 m.weibo.cn 通过 `extra` 下发网易易盾 / 极验的
+/// `captcha_id`，验证通过后把返回的 `validate` / `captcha_id` / `validate_type`
+/// 随原请求重发；老形态仍兼容 `_code`。
 class VerificationRequired extends ApiException {
-  VerificationRequired(super.message, [super.errno]);
+  VerificationRequired(
+    super.message, [
+    super.errno,
+    this.captchaId = '',
+    this.validateType = '',
+    this.verifyUrl = '',
+  ]);
+
+  /// 网易易盾 / 极验验证码 id（响应中的 `extra` 或 `captcha_id` 字段）。
+  final String captchaId;
+
+  /// 验证渠道：`yidun` 或 `geetest`；有 `captchaId` 时默认 `yidun`。
+  final String validateType;
+
+  /// 服务端附带的网页验证跳转地址（如 `btn.url` / `url`），供网页兜底使用。
+  final String verifyUrl;
+
+  bool get hasCaptchaId => captchaId.trim().isNotEmpty;
 }
 
 /// 解析一次写接口返回体：要求人机验证时返回异常对象，否则返回 null。
 ///
-/// m.weibo.cn 的通用拦截器认的是 `error_type === 'captcha'`（`msg` 是提示文案），
-/// 老接口则直接回「请完成验证」这类 `msg`，两种都收进来。
+/// m.weibo.cn 的通用拦截器认的是 `error_type === 'captcha'`（`msg` 是提示文案，
+/// `extra` 是易盾 `captcha_id`），老接口则直接回「请完成验证」这类 `msg`，两种都收进来。
 VerificationRequired? parseVerificationRequired(Map<String, dynamic> root) {
   if (root.intOf('ok', 0) == 1) return null;
   final message = firstNonEmpty([root.str('msg'), root.str('title')]);
@@ -76,9 +95,31 @@ VerificationRequired? parseVerificationRequired(Map<String, dynamic> root) {
     // 有些成功响应只回 `data` 不写 `ok`；只有明确要求验证的文案才算。
     if (root.has('data') || !message.contains('验证')) return null;
   }
+  final dataObj = root.obj('data');
+  final captchaId = firstNonEmpty([
+    root.str('extra').trim(),
+    dataObj?.str('extra').trim() ?? '',
+    root.str('captcha_id').trim(),
+    dataObj?.str('captcha_id').trim() ?? '',
+  ]);
+  final rawValidateType = firstNonEmpty([
+    root.str('validate_type').trim(),
+    dataObj?.str('validate_type').trim() ?? '',
+  ]).toLowerCase();
+  final validateType = rawValidateType.isNotEmpty
+      ? rawValidateType
+      : (captchaId.isNotEmpty ? 'yidun' : '');
+  final verifyUrl = firstNonEmpty([
+    root.obj('btn')?.str('url').trim() ?? '',
+    root.str('url').trim(),
+    dataObj?.str('url').trim() ?? '',
+  ]);
   return VerificationRequired(
     message.isEmpty ? '请完成验证' : message,
     root.str('errno'),
+    captchaId,
+    validateType,
+    verifyUrl,
   );
 }
 
@@ -123,6 +164,173 @@ enum TopicChannel {
 
   final String label;
   final int type;
+}
+
+/// 「特别关注」组合翻页游标：远端特别关注分组（`groupstimeline`）与本机额外标记用户的
+/// 游标一起编码，保证两路都能持续往下翻且不会丢失截断点之后的内容。
+class SpecialFeedCursor {
+  const SpecialFeedCursor({
+    required this.mode,
+    this.gid = '',
+    this.remote,
+    this.local = const {},
+    this.friends,
+  });
+
+  final String mode; // 'group' | 'users' | 'friends'
+  final String gid;
+  final String? remote;
+  final Map<String, String> local;
+  final String? friends;
+
+  String encode() => jsonEncode({
+    'm': mode,
+    if (gid.isNotEmpty) 'gid': gid,
+    if (remote != null && remote!.isNotEmpty) 'r': remote,
+    if (local.isNotEmpty) 'l': local,
+    if (friends != null && friends!.isNotEmpty) 'f': friends,
+  });
+
+  static SpecialFeedCursor? parse(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final mode = decoded['m']?.toString() ?? '';
+      if (mode.isEmpty) return null;
+      final localRaw = decoded['l'];
+      final local = <String, String>{};
+      if (localRaw is Map) {
+        for (final entry in localRaw.entries) {
+          local[entry.key.toString()] = entry.value?.toString() ?? '';
+        }
+      }
+      final remoteStr = decoded['r']?.toString() ?? '';
+      final friendsStr = decoded['f']?.toString() ?? '';
+      return SpecialFeedCursor(
+        mode: mode,
+        gid: decoded['gid']?.toString() ?? '',
+        remote: remoteStr.isEmpty ? null : remoteStr,
+        local: local,
+        friends: friendsStr.isEmpty ? null : friendsStr,
+      );
+    } on Object {
+      return null;
+    }
+  }
+}
+
+/// 合并远端特别关注分组页与本机标记用户的微博，并按时间切点推进本机用户游标：
+/// - 远端分组还有下一页时，以远端本页最旧一条的 id 为切点，保留所有 `id >= cut` 的条目，
+///   避免本机用户更早的微博提前抢排在远端下一页之前；
+/// - 远端已经到底时，按页大小继续输出本机剩余条目，直到两边全部到底才返回 null 游标。
+FeedPage mergeSpecialGroupAndLocal({
+  required String gid,
+  required List<Status> remoteItems,
+  required String? remoteNext,
+  required List<String> localUids,
+  required Map<String, List<Status>> localFetched,
+  required Map<String, String> prevLocalCursor,
+  required Set<String> localDone,
+  int pageSize = _tagFeedPageSize,
+}) {
+  final merged = <String, (Status, String?)>{};
+  for (final status in remoteItems) {
+    merged.putIfAbsent(status.id, () => (status, null));
+  }
+  for (final entry in localFetched.entries) {
+    for (final status in entry.value) {
+      merged.putIfAbsent(status.id, () => (status, entry.key));
+    }
+  }
+  final ordered = merged.values.toList()
+    ..sort(
+      (a, b) =>
+          (int.tryParse(b.$1.id) ?? 0).compareTo(int.tryParse(a.$1.id) ?? 0),
+    );
+
+  final List<(Status, String?)> page;
+  if (remoteNext != null && remoteNext.isNotEmpty && remoteItems.isNotEmpty) {
+    final cut = _oldestStatusId(remoteItems);
+    page = cut == null
+        ? ordered
+        : [
+            for (final entry in ordered)
+              if ((int.tryParse(entry.$1.id) ?? 0) >= cut) entry,
+          ];
+  } else if (remoteItems.isNotEmpty) {
+    // 远端最后一页没有下一页游标：必须完整保留所有远端条目，不能按 pageSize
+    // 截断（否则被截掉的远端微博永远不会再被拉取）；同一时间切点内的本机条目
+    // 一起输出，更旧的本机条目由 nextLocal 游标留到下一页继续。
+    final cut = _oldestStatusId(remoteItems);
+    page = cut == null
+        ? ordered
+        : [
+            for (final entry in ordered)
+              if (entry.$2 == null ||
+                  (int.tryParse(entry.$1.id) ?? 0) >= cut)
+                entry,
+          ];
+  } else {
+    page = ordered.take(pageSize).toList();
+  }
+
+  final emittedOldest = <String, String>{};
+  final emittedCount = <String, int>{};
+  for (final (status, uid) in page) {
+    if (uid == null) continue;
+    emittedOldest[uid] = status.id;
+    emittedCount[uid] = (emittedCount[uid] ?? 0) + 1;
+  }
+
+  final nextLocal = <String, String>{};
+  var hasMoreLocal = false;
+  for (final uid in localUids) {
+    final total = localFetched[uid]?.length ?? 0;
+    final sent = emittedCount[uid] ?? 0;
+    final oldest = emittedOldest[uid];
+    final old = prevLocalCursor[uid];
+    if (localDone.contains(uid) && sent >= total) {
+      nextLocal[uid] = _tagCursorEnd;
+    } else if (oldest != null) {
+      nextLocal[uid] = oldest;
+      hasMoreLocal = true;
+    } else if (old != null) {
+      nextLocal[uid] = old;
+      if (old != _tagCursorEnd) hasMoreLocal = true;
+    } else if (total > 0 || !localDone.contains(uid)) {
+      hasMoreLocal = true;
+    }
+  }
+
+  final hasMoreRemote = remoteNext != null && remoteNext.isNotEmpty;
+  final nextCursor = (hasMoreRemote || hasMoreLocal)
+      ? SpecialFeedCursor(
+          mode: 'group',
+          gid: gid,
+          remote: hasMoreRemote ? remoteNext : null,
+          local: nextLocal,
+        ).encode()
+      : null;
+
+  return FeedPage(
+    [for (final (status, _) in page) status],
+    nextCursor,
+    hasMore: nextCursor != null,
+  );
+}
+
+/// 解析 `desktop:<page>:<sinceId>` 游标；非桌面游标返回 null。
+({int page, String sinceId})? parseDesktopUserCursor(String? cursor) {
+  final trimmed = (cursor ?? '').trim();
+  if (!trimmed.startsWith('desktop:')) return null;
+  final rest = trimmed.substring('desktop:'.length);
+  final colon = rest.indexOf(':');
+  if (colon <= 0) return null;
+  final page = int.tryParse(rest.substring(0, colon));
+  final sinceId = rest.substring(colon + 1);
+  if (page == null || page < 2 || sinceId.isEmpty) return null;
+  return (page: page, sinceId: sinceId);
 }
 
 /// 「本地关注」的翻页游标：uid → 这个人翻到的 since_id，空串表示没有更早的微博了。
@@ -259,6 +467,8 @@ class Repo extends ChangeNotifier {
 
   List<FollowGroup> _cachedFollowGroups = const [];
   int _cachedFollowGroupsAt = 0;
+  String? _cachedSpecialGid;
+  int _cachedSpecialGidAt = 0;
   Set<String> _specialUids = const {};
   int _specialUidsAt = 0;
 
@@ -382,11 +592,46 @@ class Repo extends ChangeNotifier {
     return future;
   }
 
+  static String _cookieHeaderValue(String header, String name) {
+    for (final part in header.split(';')) {
+      final index = part.indexOf('=');
+      if (index <= 0) continue;
+      if (part.substring(0, index).trim().toLowerCase() ==
+          name.toLowerCase()) {
+        return part.substring(index + 1).trim();
+      }
+    }
+    return '';
+  }
+
+  /// 校验响应里的 `Set-Cookie` 是否属于当前登录会话，避免用别的账号 /
+  /// 登录过程中新账号的响应把当前账号（及 accounts.json）污染。
+  bool _requestCookieMatchesActive(String requestCookie, Session active) {
+    final req = requestCookie.trim();
+    if (req.isEmpty) return false;
+    if (req == active.cookie.trim()) return true;
+    try {
+      if (req == _desktopCookie().trim()) return true;
+    } on Object {
+      // 忽略桌面 cookie 计算异常，继续按 SUB 比较。
+    }
+    final activeSub = _cookieHeaderValue(active.cookie, 'SUB');
+    final reqSub = _cookieHeaderValue(req, 'SUB');
+    return activeSub.isNotEmpty && reqSub == activeSub;
+  }
+
   /// 把响应里的 `Set-Cookie` 合进当前会话；纯本地模式下落到访客 cookie 上。
-  void _absorbCookies(Uri url, List<String> setCookies) {
+  void _absorbCookies(
+    Uri url,
+    List<String> setCookies,
+    String? requestCookie,
+  ) {
     if (setCookies.isEmpty) return;
     final active = session;
     if (active == null) {
+      final req = (requestCookie ?? '').trim();
+      final visitor = (visitorCookie ?? '').trim();
+      if (req.isNotEmpty && visitor.isNotEmpty && req != visitor) return;
       final seed = CookieVault.seed(visitorCookie ?? '', '.${url.host}');
       final merged = CookieVault.absorb(seed, url, setCookies);
       final header = CookieVault.header(merged, 'm.weibo.cn');
@@ -395,13 +640,14 @@ class Repo extends ChangeNotifier {
       store.saveVisitorCookie(header);
       return;
     }
+    if (!_requestCookieMatchesActive(requestCookie ?? '', active)) return;
     final base = active.cookies.isEmpty
         ? CookieVault.seed(active.cookie)
         : active.cookies;
     final merged = CookieVault.absorb(base, url, setCookies);
     if (mapEquals(merged, base)) return;
-    store.updateCookies(merged);
     final header = CookieVault.header(merged, 'm.weibo.cn');
+    store.updateCookies(merged);
     if (!header.contains('SUB=')) {
       // 服务端把 SUB 删了就是这个账号被登出了，内存里也立刻降级。
       session = null;
@@ -484,23 +730,22 @@ class Repo extends ChangeNotifier {
     }
     await resetAccountCaches();
     settings.applyLocalMode(false);
-    store.saveSession(cookie, uid: cfg.uid, cookies: cookies);
-    final saved = CookieVault.seed(cookie);
-    store.saveSession(
-      cookie,
-      uid: cfg.uid,
-      cookies: cookies ?? saved,
-    );
+    final table = (cookies != null && cookies.isNotEmpty)
+        ? Map<String, String>.from(cookies)
+        : CookieVault.seed(cookie);
+    store.saveSession(cookie, uid: cfg.uid, cookies: table);
     session = store.session();
     _cachedConfig = cfg;
     _configCookie = cookie;
     _cachedConfigAt = DateTime.now().millisecondsSinceEpoch;
-    await injectCookies(session?.cookies);
+    final persistedCookies = session?.cookies ?? table;
+    await injectCookies(persistedCookies);
     final account = Account(
       uid: cfg.uid,
       name: user?.name ?? '',
       avatar: user?.avatar ?? '',
       cookie: cookie,
+      cookies: persistedCookies,
     );
     store.saveAccount(account);
     _notify();
@@ -524,7 +769,16 @@ class Repo extends ChangeNotifier {
   }
 
   Future<void> enterLocalMode() async {
+    final hadSession = session != null;
+    if (hadSession) {
+      await resetAccountCaches(clearSnapshotsAndScrolls: true);
+      store.clearFeedSnapshots();
+      store.clearSession();
+      session = null;
+      await CookieVault.clearWebViewCookies();
+    }
     settings.applyLocalMode(true);
+    if (hadSession) _notify();
     await visitorForStartup();
   }
 
@@ -550,6 +804,8 @@ class Repo extends ChangeNotifier {
     _desktopDetailCache.clear();
     _cachedFollowGroups = const [];
     _cachedFollowGroupsAt = 0;
+    _cachedSpecialGid = null;
+    _cachedSpecialGidAt = 0;
     _specialUids = const {};
     _specialUidsAt = 0;
     _cachedConfig = null;
@@ -571,19 +827,31 @@ class Repo extends ChangeNotifier {
     _checkedInSuperTopics = <String>{};
   }
 
-  Future<void> updateSession(String cookie, String uid) async {
+  Future<void> updateSession(
+    String cookie,
+    String uid, {
+    Map<String, String>? cookies,
+  }) async {
     await resetAccountCaches();
     settings.applyLocalMode(false);
-    store.saveSession(cookie, uid: uid);
+    final table = (cookies != null && cookies.isNotEmpty)
+        ? Map<String, String>.from(cookies)
+        : CookieVault.seed(cookie);
+    store.saveSession(cookie, uid: uid, cookies: table);
     session = store.session();
+    await injectCookies(session?.cookies);
     _notify();
   }
 
   Future<void> switchAccount(Account account) async {
     await resetAccountCaches();
     settings.applyLocalMode(false);
-    store.saveSession(account.cookie, uid: account.uid);
+    final table = account.cookies.isNotEmpty
+        ? Map<String, String>.from(account.cookies)
+        : CookieVault.seed(account.cookie);
+    store.saveSession(account.cookie, uid: account.uid, cookies: table);
     session = store.session();
+    await injectCookies(session?.cookies);
     _notify();
   }
 
@@ -592,6 +860,7 @@ class Repo extends ChangeNotifier {
     store.clearFeedSnapshots();
     store.clearSession();
     session = null;
+    await CookieVault.clearWebViewCookies();
     _notify();
   }
 
@@ -603,10 +872,18 @@ class Repo extends ChangeNotifier {
     Map<String, String> extra = const {},
     bool force = false,
     String? cookie,
+    String? allowPromotedUid,
   }) async {
+    final trimmed = (sinceId ?? '').trim();
+    final int? pageNum = trimmed.startsWith('page:')
+        ? int.tryParse(trimmed.substring('page:'.length))
+        : null;
     final params = <String, String?>{
       'containerid': cid,
-      if (sinceId != null && sinceId.isNotEmpty) 'since_id': sinceId,
+      if (pageNum != null && pageNum > 1)
+        'page': '$pageNum'
+      else if (trimmed.isNotEmpty && pageNum == null)
+        'since_id': trimmed,
       ...extra,
     };
     final continuing = isContainerContinuation(sinceId, extra);
@@ -617,11 +894,24 @@ class Repo extends ChangeNotifier {
       force: force,
       returnGuestLoginRequired: continuing && isGuest,
     );
-    return parseContainerPage(
+    final currentPage = pageNum ?? (int.tryParse(extra['page'] ?? '') ?? 1);
+    final page = parseCards(
       root,
-      guest: isGuest,
-      continuing: continuing,
+      allowPromotedUid: allowPromotedUid,
+      currentPage: currentPage,
     );
+    if (page.items.isEmpty && root.intOf('ok', 1) != 1) {
+      if (root.intOf('ok', 1) == -100 &&
+          (currentPage > 1 || (isGuest && continuing))) {
+        return const FeedPage([], null, hasMore: false);
+      }
+      final message = root.str('msg', '加载失败');
+      if (message.contains('还没有内容') || message.contains('暂无')) {
+        return const FeedPage([], null);
+      }
+      throw ApiException(message);
+    }
+    return page;
   }
 
   /// 首页「推荐」流：登录态走 m.weibo.cn 的 102803 容器；访客改走网页版
@@ -684,12 +974,120 @@ class Repo extends ChangeNotifier {
   Future<FeedPage> circle({String? maxId, bool force = false}) =>
       _statusFeed('https://m.weibo.cn/feed/circle', maxId, force);
 
+  /// 「特别关注」流：
+  /// 1. 优先走微博官方的「特别关注」分组时间线（`groupFeed(gid)`），自带完整 `max_id`
+  ///    分页，不会像扫关注流前 4 页那样漏掉冷门/低频博主或卡在 24 条；
+  /// 2. 若本机还手动标记了额外特别关注用户，按各自游标补齐并按时间切点合并去重；
+  /// 3. 分组接口不可用时回退到支持分页的 [_byUsers]。
   Future<FeedPage> special({String? maxId, bool force = false}) async {
+    final localTagged = followTags.uids(FollowTag.special);
+    final parsed = SpecialFeedCursor.parse(maxId);
+
+    if (parsed != null && parsed.mode == 'group' && parsed.gid.isNotEmpty) {
+      return _specialGroupPage(
+        gid: parsed.gid,
+        remoteCursor: parsed.remote,
+        localCursor: parsed.local,
+        localTagged: localTagged,
+        force: force,
+      );
+    }
+    if (parsed != null && (parsed.mode == 'users' || parsed.mode == 'friends')) {
+      final uids = <String>{
+        ...await _specialFollowUids(false),
+        ...localTagged,
+      };
+      return _byUsers(uids, maxId, force);
+    }
+
+    // 首屏：优先用远端「特别关注」分组时间线。
+    String? gid;
+    if (hasSession()) {
+      try {
+        gid = await _specialGroupId(force: force);
+      } on Object {
+        gid = null;
+      }
+    }
+    if (gid != null && gid.isNotEmpty) {
+      try {
+        return await _specialGroupPage(
+          gid: gid,
+          remoteCursor: null,
+          localCursor: const {},
+          localTagged: localTagged,
+          force: force,
+          isFirstPage: true,
+        );
+      } on Object {
+        // 远端分组接口不可用时回退到关注流/个人主页筛选路径。
+      }
+    }
+
     final uids = <String>{
       ...await _specialFollowUids(force),
-      ...followTags.uids(FollowTag.special),
+      ...localTagged,
     };
     return _byUsers(uids, maxId, force);
+  }
+
+  Future<FeedPage> _specialGroupPage({
+    required String gid,
+    required String? remoteCursor,
+    required Map<String, String> localCursor,
+    required List<String> localTagged,
+    required bool force,
+    bool isFirstPage = false,
+  }) async {
+    final remoteFuture =
+        (isFirstPage || (remoteCursor != null && remoteCursor.isNotEmpty))
+        ? groupFeed(gid, maxId: remoteCursor)
+        : Future.value(const FeedPage([], null));
+
+    // 只为「本机手动标记但不在远端特别关注分组里」的用户补拉主页流，避免重复请求。
+    var localOnly = const <String>[];
+    if (localTagged.isNotEmpty) {
+      Set<String> remoteMembers;
+      try {
+        remoteMembers = await _specialFollowUids(false);
+      } on Object {
+        remoteMembers = const {};
+      }
+      localOnly = [
+        for (final uid in localTagged)
+          if (!remoteMembers.contains(uid)) uid,
+      ];
+    }
+
+    if (localOnly.isEmpty) {
+      final remote = await remoteFuture;
+      final next = remote.sinceId;
+      if (next == null || next.isEmpty) {
+        return FeedPage(remote.items, null, hasMore: false);
+      }
+      return FeedPage(
+        remote.items,
+        SpecialFeedCursor(mode: 'group', gid: gid, remote: next).encode(),
+        hasMore: true,
+      );
+    }
+
+    final remote = await remoteFuture;
+    final pulled = await _pullUsersBatch(
+      localOnly,
+      positions: localCursor,
+      force: force,
+      cookie: cookie(),
+    );
+    return mergeSpecialGroupAndLocal(
+      gid: gid,
+      remoteItems: remote.items,
+      remoteNext: remote.sinceId,
+      localUids: localOnly,
+      localFetched: pulled.fetched,
+      prevLocalCursor: localCursor,
+      localDone: pulled.done,
+    );
   }
 
   Future<FeedPage> secret({String? maxId, bool force = false}) =>
@@ -738,7 +1136,7 @@ class Repo extends ChangeNotifier {
         'https://weibo.com/ajax/feed/allGroups',
         const {'is_new_segment': '1', 'fetch_hot': '1'},
       ),
-      cookie(),
+      _desktopCookieOrFallback(),
     );
     final groups = parseFollowGroups(root);
     _cachedFollowGroups = groups;
@@ -760,7 +1158,7 @@ class Repo extends ChangeNotifier {
     try {
       root = await Api.getDesktop(
         Api.url('https://weibo.com/ajax/feed/groupstimeline', params),
-        cookie(),
+        _desktopCookieOrFallback(),
       );
     } on ApiHttpException catch (e) {
       if (e.body.contains('列表不存在')) {
@@ -768,7 +1166,9 @@ class Repo extends ChangeNotifier {
       }
       rethrow;
     }
-    final items = statusesOf(root.arr('statuses'));
+    final items = statusesOf(
+      root.arr('statuses') ?? root.obj('data')?.arr('statuses'),
+    );
     if (items.isEmpty && root.intOf('ok', 1) != 1) {
       final message = _firstNonEmpty([
         root.str('msg'),
@@ -781,7 +1181,10 @@ class Repo extends ChangeNotifier {
       throw ApiException(message);
     }
     final cursor = _firstNonEmpty([
+      root.str('max_id_str'),
       root.str('max_id'),
+      root.obj('data')?.str('max_id_str') ?? '',
+      root.obj('data')?.str('max_id') ?? '',
       root.obj('data')?.str('since_id') ?? '',
     ]);
     return FeedPage(
@@ -794,8 +1197,21 @@ class Repo extends ChangeNotifier {
   Future<FeedPage> localFollows({String? maxId, bool force = false}) async {
     final uids = followTags.uids(FollowTag.local);
     if (uids.isEmpty) return const FeedPage([], null);
-    final activeCookie = _localFollowCookie();
-    final positions = parseTagCursor(maxId);
+    return _userSetFeed(
+      uids,
+      maxId: maxId,
+      force: force,
+      cookie: _localFollowCookie(),
+      rememberTagged: true,
+    );
+  }
+
+  Future<({Map<String, List<Status>> fetched, Set<String> done})> _pullUsersBatch(
+    List<String> uids, {
+    required Map<String, String> positions,
+    required bool force,
+    required String? cookie,
+  }) async {
     final deadline = DateTime.now().millisecondsSinceEpoch +
         _specialRefreshBudgetMs;
     final fetched = <String, List<Status>>{};
@@ -822,8 +1238,10 @@ class Repo extends ChangeNotifier {
                 page = await container(
                   '107603$uid',
                   sinceId: since,
+                  extra: {'type': 'uid', 'value': uid},
                   force: force,
-                  cookie: activeCookie,
+                  cookie: cookie,
+                  allowPromotedUid: uid,
                 );
               } on Object {
                 return;
@@ -863,6 +1281,27 @@ class Repo extends ChangeNotifier {
       if (behind.isEmpty) break;
       await pull(behind);
     }
+    return (fetched: fetched, done: done);
+  }
+
+  /// 按每个用户各自的时间线游标并发拉取、合并去重并持续翻页。
+  Future<FeedPage> _userSetFeed(
+    List<String> uids, {
+    String? maxId,
+    bool force = false,
+    String? cookie,
+    bool rememberTagged = false,
+  }) async {
+    if (uids.isEmpty) return const FeedPage([], null);
+    final positions = parseTagCursor(maxId);
+    final pulled = await _pullUsersBatch(
+      uids,
+      positions: positions,
+      force: force,
+      cookie: cookie,
+    );
+    final fetched = pulled.fetched;
+    final done = pulled.done;
 
     final merged = <String, (Status, String)>{};
     for (final entry in fetched.entries) {
@@ -877,10 +1316,14 @@ class Repo extends ChangeNotifier {
       );
     final page = ordered.take(_tagFeedPageSize).toList();
     if (page.isEmpty) return const FeedPage([], null);
-    for (final (status, _) in page) {
-      final user = status.user;
-      if (user != null && user.id.isNotEmpty && followTags.tagOf(user.id) != null) {
-        rememberTaggedUser(user);
+    if (rememberTagged) {
+      for (final (status, _) in page) {
+        final user = status.user;
+        if (user != null &&
+            user.id.isNotEmpty &&
+            followTags.tagOf(user.id) != null) {
+          rememberTaggedUser(user);
+        }
       }
     }
 
@@ -891,22 +1334,28 @@ class Repo extends ChangeNotifier {
       emittedCount[uid] = (emittedCount[uid] ?? 0) + 1;
     }
     final cursor = <String, String>{};
+    var hasMore = false;
     for (final uid in uids) {
       final total = fetched[uid]?.length ?? 0;
       final sent = emittedCount[uid] ?? 0;
       final oldest = emittedOldest[uid];
       final old = positions[uid];
-      if (done.contains(uid) && sent == total) {
+      if (done.contains(uid) && sent >= total) {
         cursor[uid] = _tagCursorEnd;
       } else if (oldest != null) {
         cursor[uid] = oldest;
+        hasMore = true;
       } else if (old != null) {
         cursor[uid] = old;
+        if (old != _tagCursorEnd) hasMore = true;
+      } else if (total > 0 || !done.contains(uid)) {
+        hasMore = true;
       }
     }
     return FeedPage(
       page.map((entry) => entry.$1).toList(),
-      encodeTagCursor(cursor),
+      hasMore ? encodeTagCursor(cursor) : null,
+      hasMore: hasMore,
     );
   }
 
@@ -922,7 +1371,9 @@ class Repo extends ChangeNotifier {
     return cookie();
   }
 
-  /// 把一组人的微博拼成一条流：先扫关注流，再补各自的主页时间线。
+  /// 把一组人的微博拼成一条可连续翻页的流：
+  /// - 成员数较少（悄悄关注 / 少量特别关注）直接并发拉取各自时间线并按人维护游标；
+  /// - 成员数较多时按关注流逐页筛选，保留上游 `max_id` 游标继续翻页，不再截断丢弃。
   Future<FeedPage> _byUsers(
     Set<String> uids,
     String? maxId,
@@ -930,8 +1381,34 @@ class Repo extends ChangeNotifier {
     String? cookie,
   }) async {
     if (uids.isEmpty) return const FeedPage([], null);
+    final parsed = SpecialFeedCursor.parse(maxId);
+    final useFriendsScan =
+        parsed?.mode == 'friends' ||
+        (parsed == null && uids.length > _specialDirectMaxUsers);
+    if (!useFriendsScan) {
+      final inner =
+          parsed?.mode == 'users' ? encodeTagCursor(parsed!.local) : maxId;
+      final page = await _userSetFeed(
+        uids.toList(),
+        maxId: inner,
+        force: force,
+        cookie: cookie ?? this.cookie(),
+      );
+      if (page.sinceId == null || page.sinceId!.isEmpty) {
+        return FeedPage(page.items, null, hasMore: false);
+      }
+      return FeedPage(
+        page.items,
+        SpecialFeedCursor(
+          mode: 'users',
+          local: parseTagCursor(page.sinceId),
+        ).encode(),
+        hasMore: true,
+      );
+    }
+
     final kept = <String, Status>{};
-    var cursor = maxId;
+    var cursor = parsed?.mode == 'friends' ? parsed!.friends : maxId;
     var scanned = 0;
     final deadline = DateTime.now().millisecondsSinceEpoch +
         _specialRefreshBudgetMs;
@@ -942,7 +1419,7 @@ class Repo extends ChangeNotifier {
       final page = await _statusFeed(
         'https://m.weibo.cn/feed/friends',
         cursor,
-        force,
+        force && scanned == 0,
         cookie: cookie ?? this.cookie(),
       );
       scanned++;
@@ -951,35 +1428,25 @@ class Repo extends ChangeNotifier {
         if (user == null) continue;
         if (uids.contains(user.id)) kept[status.id] = status;
       }
-      cursor = page.sinceId;
-      if (cursor == null || cursor.isEmpty) break;
-    }
-    if (kept.length < _specialPageSize) {
-      for (final uid in uids.take(_specialDirectUsers)) {
-        if (DateTime.now().millisecondsSinceEpoch > deadline) break;
-        try {
-          final page = await container(
-            '107603$uid',
-            force: force,
-            cookie: cookie ?? this.cookie(),
-          );
-          for (final status in page.items) {
-            kept.putIfAbsent(status.id, () => status);
-          }
-        } on Object {
-          continue;
-        }
+      final next = page.sinceId;
+      if (next == null || next.isEmpty || next == cursor) {
+        cursor = null;
+        break;
       }
+      cursor = next;
     }
     final items = kept.values.toList()
       ..sort(
         (a, b) =>
             (int.tryParse(b.id) ?? 0).compareTo(int.tryParse(a.id) ?? 0),
       );
-    return FeedPage(items.take(_specialPageSize * 2).toList(), null);
+    final nextCursor = (cursor != null && cursor.isNotEmpty)
+        ? SpecialFeedCursor(mode: 'friends', friends: cursor).encode()
+        : null;
+    return FeedPage(items, nextCursor, hasMore: nextCursor != null);
   }
 
-  /// 特别关注名单：weibo.com 分组表里「特别关注」那一组。
+  /// 特别关注名单：weibo.com 分组表里「特别关注」那一组，翻全多页名单。
   Future<Set<String>> _specialFollowUids(bool force) async {
     final fresh =
         DateTime.now().millisecondsSinceEpoch - _specialUidsAt <
@@ -988,29 +1455,36 @@ class Repo extends ChangeNotifier {
     final ids = <String>{};
     String? gid;
     try {
-      gid = await _specialGroupId();
+      gid = await _specialGroupId(force: force);
     } on Object {
       gid = null;
     }
     if (gid != null && gid.isNotEmpty) {
-      try {
-        final root = await _get(
-          Api.url(
-            'https://m.weibo.cn/api/container/getIndex',
-            {'containerid': '231093_-_selfgroupfollow_-_$gid', 'page': '1'},
-          ),
-          cookie(),
-          force: force,
-        );
-        _collectUserIds(root, ids);
-      } on Object {
-        // 名单接口挂了还有下面的兜底。
+      for (var page = 1; page <= _specialMembersMaxPages; page++) {
+        try {
+          final root = await _get(
+            Api.url(
+              'https://m.weibo.cn/api/container/getIndex',
+              {'containerid': '231093_-_selfgroupfollow_-_$gid', 'page': '$page'},
+            ),
+            cookie(),
+            force: force && page == 1,
+          );
+          final before = ids.length;
+          _collectUserIds(root, ids);
+          if (ids.length == before) break;
+        } on Object {
+          break;
+        }
       }
       if (ids.isEmpty) {
         try {
           final root = await Api.getDesktop(
-            'https://weibo.com/ajax/feed/groupstimeline?list_id=$gid',
-            cookie(),
+            Api.url(
+              'https://weibo.com/ajax/feed/groupstimeline',
+              {'list_id': gid},
+            ),
+            _desktopCookieOrFallback(),
           );
           for (final item in root.arr('statuses') ?? const []) {
             final uid = jObj(item)?.obj('user')?.str('id') ?? '';
@@ -1026,11 +1500,21 @@ class Repo extends ChangeNotifier {
     return ids;
   }
 
-  Future<String?> _specialGroupId() async {
+  Future<String?> _specialGroupId({bool force = false}) async {
+    final fresh =
+        DateTime.now().millisecondsSinceEpoch - _cachedSpecialGidAt <
+        _followGroupsTtlMs;
+    if (!force && fresh && _cachedSpecialGid != null) {
+      return _cachedSpecialGid;
+    }
     final root = await Api.getDesktop(
-      'https://weibo.com/ajax/feed/allGroups',
-      cookie(),
+      Api.url(
+        'https://weibo.com/ajax/feed/allGroups',
+        const {'is_new_segment': '1', 'fetch_hot': '1'},
+      ),
+      _desktopCookieOrFallback(),
     );
+    String? found;
     for (final category in root.arr('groups') ?? const []) {
       final items = jObj(category)?.arr('group');
       if (items == null) continue;
@@ -1038,12 +1522,18 @@ class Repo extends ChangeNotifier {
         final o = jObj(item);
         if (o == null) continue;
         if (o.str('title') == '特别关注') {
-          final gid = o.str('gid');
-          if (gid.isNotEmpty) return gid;
+          final gid = firstNonEmpty([o.str('gid'), o.str('id')]);
+          if (gid.isNotEmpty) {
+            found = gid;
+            break;
+          }
         }
       }
+      if (found != null) break;
     }
-    return null;
+    _cachedSpecialGid = found;
+    _cachedSpecialGidAt = DateTime.now().millisecondsSinceEpoch;
+    return found;
   }
 
   void _collectUserIds(Object? node, Set<String> into) {
@@ -1592,6 +2082,7 @@ class Repo extends ChangeNotifier {
       return cached.status;
     }
     final loggedIn = hasSession();
+    var warmed = !loggedIn || _desktopXsrf().isNotEmpty;
     String activeCookie;
     try {
       activeCookie = loggedIn
@@ -1603,7 +2094,12 @@ class Repo extends ChangeNotifier {
     final url = Api.url('https://weibo.com/ajax/statuses/show', {'id': id});
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
-        final root = await Api.getDesktop(url, activeCookie);
+        final token = loggedIn ? _desktopXsrf() : '';
+        final root = await Api.getDesktop(
+          url,
+          activeCookie,
+          xsrfToken: token.isEmpty ? null : token,
+        );
         if (root.intOf('ok', 1) == -100) {
           if (!loggedIn && attempt == 0) {
             final fresh = await _visitorFor(activeCookie);
@@ -1614,11 +2110,26 @@ class Repo extends ChangeNotifier {
           }
           return null;
         }
-        final status = Status.from(root);
-        if (status == null) return null;
+        if (root.has('ok') && root.intOf('ok', 1) != 1) return null;
+        final payload = root.obj('data') ?? root;
+        final parsed = Status.from(payload);
+        if (parsed == null) return null;
+        final favorited = isFavorited(id);
+        final status = parsed.favorited == favorited
+            ? parsed
+            : parsed.copyWith(favorited: favorited);
         _desktopDetailCache[id] = (at: DateTime.now(), status: status);
         return status;
       } on ApiHttpException catch (e) {
+        if (loggedIn && !warmed && (e.code == 400 || e.code == 403)) {
+          warmed = true;
+          try {
+            await _warmDesktopXsrf(activeCookie);
+          } on Object {
+            return null;
+          }
+          continue;
+        }
         if (!loggedIn && attempt == 0 && (e.code == 432 || e.code == 403)) {
           final fresh = await _visitorFor(activeCookie);
           if (fresh != activeCookie) {
@@ -1632,6 +2143,45 @@ class Repo extends ChangeNotifier {
       }
     }
     return null;
+  }
+
+  /// 为视频播放与下载回源刷新新鲜签名流：移动端 `statuses/show` 与桌面端
+  /// `weibo.com/ajax/statuses/show` 双源互备；只有返回地址确实未过期才采用，
+  /// 否则继续尝试另一源。
+  Future<Status?> refreshStatusForVideo(
+    String id, {
+    bool preferDesktop = false,
+  }) async {
+    final cleanId = id.trim();
+    if (cleanId.isEmpty) return null;
+
+    bool hasFreshVideo(Status? s) {
+      if (s == null) return false;
+      final vids = [...s.videos, ...?s.retweeted?.videos];
+      return vids.any((v) => v.url.isNotEmpty && !isMediaUrlExpired(v.url));
+    }
+
+    Future<Status?> tryMobile() async {
+      try {
+        return await detail(cleanId, force: true);
+      } on Object {
+        return null;
+      }
+    }
+
+    Future<Status?> tryDesktop() async {
+      try {
+        return await desktopDetail(cleanId, force: true);
+      } on Object {
+        return null;
+      }
+    }
+
+    final first = preferDesktop ? await tryDesktop() : await tryMobile();
+    if (hasFreshVideo(first)) return first;
+    final second = preferDesktop ? await tryMobile() : await tryDesktop();
+    if (hasFreshVideo(second)) return second;
+    return first ?? second;
   }
 
   /// 只读详情缓存，缓存未命中时不发起网络请求（用于首帧直接铺全文）。
@@ -1892,43 +2442,45 @@ class Repo extends ChangeNotifier {
     throw ApiException(message, root.str('errno'));
   }
 
+  static const _buildCommentsUrl =
+      'https://weibo.com/ajax/statuses/buildComments';
+
   Future<CommentPage> comments(
     String id, {
     required String mid,
+    String uid = '',
     CommentSort sort = CommentSort.hot,
     String? maxId,
     int maxIdType = 0,
     int page = 1,
     bool force = false,
   }) async {
+    final targetId = mid.isEmpty ? id : mid;
     if (sort == CommentSort.time) {
-      final root = await _get(
-        Api.url('https://m.weibo.cn/api/comments/show', {
-          'id': id,
-          'page': '${math.max(1, page)}',
-        }),
-        cookie(),
-        force: force,
-      );
-      _ensureCommentOk(root);
-      final data = root.obj('data');
-      if (data == null) return const CommentPage([], '', 0);
-      final items = <Comment>[];
-      for (final item in data.arr('data') ?? const []) {
-        final comment = Comment.from(jObj(item));
-        if (comment != null) items.add(comment);
+      final hasCursor = maxId != null && maxId.isNotEmpty;
+      // 只有已经在旧版页码流翻页（page > 1 且无游标）时留在旧接口；
+      // 首屏与游标翻页统一优先走 `buildComments?flow=1`：按时间倒序且保留完整
+      // 楼中楼（`comments[]`、`total_number`）。
+      if (page <= 1 || hasCursor) {
+        try {
+          return await _desktopBuildComments(
+            id: targetId,
+            uid: uid,
+            flow: 1,
+            maxId: hasCursor ? maxId : null,
+            maxIdType: maxIdType,
+            fetchLevel: 0,
+          );
+        } on Object {
+          if (hasCursor) rethrow;
+          // 首屏桌面接口受阻时平滑回退到移动端旧接口。
+        }
       }
-      final last = data.intOf('max');
-      return CommentPage(
-        items,
-        '',
-        0,
-        items.isNotEmpty && page < last ? page + 1 : 0,
-      );
+      return _legacyTimeComments(id, page: page, force: force);
     }
     final params = <String, String?>{
       'id': id,
-      'mid': mid.isEmpty ? id : mid,
+      'mid': targetId,
       if (maxId == null || maxId.isEmpty)
         'max_id_type': '0'
       else ...{'max_id': maxId, 'max_id_type': '$maxIdType'},
@@ -1942,35 +2494,174 @@ class Repo extends ChangeNotifier {
     return parseHotCommentPage(root);
   }
 
-  /// 楼中楼：热门榜只内联几条预览，完整回复走 `comments/hotFlowChild`。
-  Future<CommentPage> commentReplies(
-    String cid, {
-    String? maxId,
-    int maxIdType = 0,
-    bool force = false,
+  Future<CommentPage> _legacyTimeComments(
+    String id, {
+    required int page,
+    required bool force,
   }) async {
     final root = await _get(
-      Api.url('https://m.weibo.cn/comments/hotFlowChild', {
-        'cid': cid,
-        'max_id': maxId ?? '0',
-        'max_id_type': '$maxIdType',
+      Api.url('https://m.weibo.cn/api/comments/show', {
+        'id': id,
+        'page': '${math.max(1, page)}',
       }),
       cookie(),
       force: force,
     );
     _ensureCommentOk(root);
+    final data = root.obj('data');
+    if (data == null) return const CommentPage([], '', 0);
     final items = <Comment>[];
-    for (final item in root.arr('data') ?? const []) {
-      final comment = Comment.from(jObj(item), depth: 1);
+    for (final item in data.arr('data') ?? const []) {
+      final comment = Comment.from(jObj(item));
       if (comment != null) items.add(comment);
     }
-    final total = root.intOf('total_number');
+    final last = data.intOf('max');
     return CommentPage(
       items,
-      normalizeCommentCursor(root.str('max_id')),
-      root.intOf('max_id_type'),
-      total > 0 ? total : 0,
+      '',
+      0,
+      items.isNotEmpty && page < last ? page + 1 : 0,
     );
+  }
+
+  Future<CommentPage> _desktopBuildComments({
+    required String id,
+    String uid = '',
+    int flow = 1,
+    String? maxId,
+    int maxIdType = 0,
+    required int fetchLevel,
+    String cursorPrefix = '',
+  }) async {
+    final params = <String, String?>{
+      if (fetchLevel == 0) 'flow': '$flow',
+      'is_reload': '1',
+      'id': id,
+      'is_show_bulletin': '2',
+      'is_mix': fetchLevel > 0 ? '1' : '0',
+      'count': '20',
+      'fetch_level': '$fetchLevel',
+      if (uid.isNotEmpty) 'uid': uid,
+      if (maxId != null && maxId.isNotEmpty) ...{
+        'max_id': maxId,
+        'max_id_type': '$maxIdType',
+      } else if (fetchLevel > 0)
+        'max_id': '0',
+    };
+    final target = Api.url(_buildCommentsUrl, params);
+    final loggedIn = hasSession();
+    var warmed = !loggedIn;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      String cookieHeader;
+      String? xsrf;
+      if (loggedIn) {
+        cookieHeader = _desktopCookie();
+        final token = _desktopXsrf();
+        xsrf = token.isEmpty ? null : token;
+      } else {
+        cookieHeader = cookie() ?? '';
+        if (cookieHeader.isEmpty) {
+          cookieHeader = await _visitorFor(null);
+        }
+      }
+      try {
+        final root = await Api.getDesktop(
+          target,
+          cookieHeader,
+          xsrfToken: xsrf,
+        );
+        if (root.intOf('ok', 0) == 1) {
+          return parseBuildCommentsPage(
+            root,
+            depth: fetchLevel > 0 ? 1 : 0,
+            cursorPrefix: cursorPrefix,
+          );
+        }
+        if (loggedIn && !warmed) {
+          warmed = true;
+          await _warmDesktopXsrf(cookieHeader);
+          continue;
+        }
+        throw ApiException(
+          _firstNonEmpty([root.str('msg'), root.str('message'), '评论加载失败']),
+        );
+      } on ApiHttpException catch (e) {
+        if (loggedIn && !warmed && (e.code == 400 || e.code == 403)) {
+          warmed = true;
+          await _warmDesktopXsrf(cookieHeader);
+          continue;
+        }
+        rethrow;
+      } on ApiException catch (e) {
+        if (loggedIn && !warmed && e.message == '响应不是 JSON') {
+          warmed = true;
+          await _warmDesktopXsrf(cookieHeader);
+          continue;
+        }
+        rethrow;
+      }
+    }
+    throw ApiException('评论加载失败');
+  }
+
+  /// 楼中楼：优先走 `comments/hotFlowChild`，若首屏为空或失败则回退桌面端
+  /// `buildComments?fetch_level=1`（新发表的按时间排序评论经常还未进热流索引）。
+  Future<CommentPage> commentReplies(
+    String cid, {
+    String uid = '',
+    String? maxId,
+    int maxIdType = 0,
+    bool force = false,
+  }) async {
+    final trimmed = (maxId ?? '').trim();
+    if (trimmed.startsWith('desktop:')) {
+      return _desktopBuildComments(
+        id: cid,
+        uid: uid,
+        maxId: trimmed.substring('desktop:'.length),
+        maxIdType: maxIdType,
+        fetchLevel: 1,
+        cursorPrefix: 'desktop:',
+      );
+    }
+    final isFirstPage = trimmed.isEmpty || trimmed == '0';
+    try {
+      final root = await _get(
+        Api.url('https://m.weibo.cn/comments/hotFlowChild', {
+          'cid': cid,
+          'max_id': isFirstPage ? '0' : trimmed,
+          'max_id_type': '$maxIdType',
+        }),
+        cookie(),
+        force: force,
+      );
+      final items = <Comment>[];
+      for (final item in root.arr('data') ?? const []) {
+        final comment = Comment.from(jObj(item), depth: 1);
+        if (comment != null) items.add(comment);
+      }
+      final total = root.intOf('total_number');
+      if (items.isNotEmpty || !isFirstPage) {
+        return CommentPage(
+          items,
+          normalizeCommentCursor(root.str('max_id')),
+          root.intOf('max_id_type'),
+          total > 0 ? total : 0,
+        );
+      }
+    } on Object {
+      if (!isFirstPage) rethrow;
+    }
+    try {
+      return await _desktopBuildComments(
+        id: cid,
+        uid: uid,
+        fetchLevel: 1,
+        cursorPrefix: 'desktop:',
+      );
+    } on Object {
+      rethrow;
+    }
   }
 
   /// 一条微博的转发列表（`m.weibo.cn/api/statuses/repostTimeline`），按页码翻页。
@@ -2266,6 +2957,15 @@ class Repo extends ChangeNotifier {
     return merged.isEmpty ? active.cookie : merged;
   }
 
+  String? _desktopCookieOrFallback() {
+    final active = session;
+    if (active != null && active.loggedIn) {
+      final merged = CookieVault.desktopAuthHeader(active.cookies, 'weibo.com');
+      return merged.isEmpty ? active.cookie : merged;
+    }
+    return cookie();
+  }
+
   String _desktopXsrf() {
     final active = session;
     if (active == null) return '';
@@ -2483,16 +3183,27 @@ class Repo extends ChangeNotifier {
     required bool follow,
     User? user,
     String captchaCode = '',
+    Map<String, String> verification = const {},
   }) async {
     final cookie = _loginCookie();
     final url = follow
         ? 'https://m.weibo.cn/api/friendships/create'
         : 'https://m.weibo.cn/api/friendships/destory';
-    Map<String, String> form(String st) => {
-      'uid': uid,
-      'st': st,
-      if (captchaCode.trim().isNotEmpty) '_code': captchaCode.trim(),
-    };
+    Map<String, String> form(String st) {
+      final out = <String, String>{'uid': uid, 'st': st};
+      for (final entry in verification.entries) {
+        final key = entry.key.trim();
+        final value = entry.value.trim();
+        if (key.isNotEmpty && value.isNotEmpty) out[key] = value;
+      }
+      if (captchaCode.trim().isNotEmpty && !out.containsKey('_code')) {
+        out['_code'] = captchaCode.trim();
+      }
+      if (verification.isNotEmpty && !out.containsKey('_spr')) {
+        out['_spr'] = 'screen:390x844';
+      }
+      return out;
+    }
     var st = await this.st();
     var root = await Api.post(url, form(st), cookie: cookie, st: st);
     if (!root.has('data') &&
@@ -2772,7 +3483,6 @@ class Repo extends ChangeNotifier {
     String mime = 'image/jpeg',
   }) async {
     final cookie = _loginCookie();
-    final st = await this.st();
     final fileName = mime.contains('png')
         ? 'pic.png'
         : mime.contains('gif')
@@ -2780,16 +3490,32 @@ class Repo extends ChangeNotifier {
         : mime.contains('webp')
         ? 'pic.webp'
         : 'pic.jpg';
-    final root = await Api.upload(
+    Future<Map<String, dynamic>> send(String token) => Api.upload(
       'https://m.weibo.cn/api/statuses/uploadPic',
       bytes: bytes,
       fileName: fileName,
       mime: mime,
       cookie: cookie,
-      st: st,
+      st: token,
     );
+    var st = await this.st();
+    Map<String, dynamic> root;
+    try {
+      root = await send(st);
+    } on ApiHttpException catch (e) {
+      if (!_isCsrfHttp(e)) rethrow;
+      st = (await config(force: true)).st;
+      root = await send(st);
+    }
+    if (root.str('pic_id').isEmpty &&
+        (root.str('msg').toLowerCase().contains('st') || _isCsrfBody(root))) {
+      st = (await config(force: true)).st;
+      root = await send(st);
+    }
     final id = root.str('pic_id');
-    if (id.isEmpty) throw ApiException(root.str('msg', '图片上传失败'));
+    if (id.isEmpty) {
+      throw ApiException(root.str('msg', '图片上传失败'), root.str('errno'));
+    }
     return id;
   }
 
@@ -3046,29 +3772,29 @@ class Repo extends ChangeNotifier {
   }) async {
     final cookie = _loginCookie();
     final name = 'chat.${mime.split('/').last}';
-    var st = await this.st();
-    var root = await Api.upload(
+    Future<Map<String, dynamic>> send(String token) => Api.upload(
       'https://m.weibo.cn/api/chat/upload',
       bytes: bytes,
       fileName: name,
       mime: mime,
       cookie: cookie,
-      st: st,
+      st: token,
       field: 'file',
       extra: gid.isNotEmpty ? {'tochatid': gid} : {'tuid': uid},
     );
-    if (root.intOf('ok', 0) != 1 && _isCsrfBody(root)) {
+    var st = await this.st();
+    Map<String, dynamic> root;
+    try {
+      root = await send(st);
+    } on ApiHttpException catch (e) {
+      if (!_isCsrfHttp(e)) rethrow;
       st = (await config(force: true)).st;
-      root = await Api.upload(
-        'https://m.weibo.cn/api/chat/upload',
-        bytes: bytes,
-        fileName: name,
-        mime: mime,
-        cookie: cookie,
-        st: st,
-        field: 'file',
-        extra: gid.isNotEmpty ? {'tochatid': gid} : {'tuid': uid},
-      );
+      root = await send(st);
+    }
+    if (root.intOf('ok', 0) != 1 &&
+        (root.str('msg').toLowerCase().contains('st') || _isCsrfBody(root))) {
+      st = (await config(force: true)).st;
+      root = await send(st);
     }
     final fids = root.obj('data')?.str('fids') ?? '';
     if (fids.isEmpty) {
@@ -3155,11 +3881,97 @@ class Repo extends ChangeNotifier {
     return _avatarCache;
   }
 
+  /// 博主主页微博流：
+  /// - 登录态下优先走桌面端 `weibo.com/ajax/statuses/mymblog`（更完整、每页 20 条、
+  ///   不漏掉移动端 H5 `107603` 偶发隐藏/跳页的微博，且保留博主自己的置顶/商业博）；
+  /// - 桌面接口不可用或访客态时走移动端 `107603{uid}`，同时兼容 `since_id` 与 `page:N` 翻页。
   Future<FeedPage> userStatuses(
     String uid, {
     String? sinceId,
     bool force = false,
-  }) => container('107603$uid', sinceId: sinceId, force: force);
+  }) async {
+    final trimmed = (sinceId ?? '').trim();
+    final desktopCursor = parseDesktopUserCursor(trimmed);
+    if (desktopCursor != null) {
+      return _userStatusesDesktop(
+        uid,
+        page: desktopCursor.page,
+        sinceId: desktopCursor.sinceId,
+      );
+    }
+    if (trimmed.isEmpty && hasSession()) {
+      try {
+        final page = await _userStatusesDesktop(uid, page: 1);
+        if (page.items.isNotEmpty) return page;
+      } on Object {
+        // 桌面接口被拒或波动时自动回退到移动端 107603。
+      }
+    }
+    return container(
+      '107603$uid',
+      sinceId: sinceId,
+      extra: {'type': 'uid', 'value': uid},
+      force: force,
+      allowPromotedUid: uid,
+    );
+  }
+
+  Future<FeedPage> _userStatusesDesktop(
+    String uid, {
+    required int page,
+    String? sinceId,
+  }) async {
+    final target = Api.url('https://weibo.com/ajax/statuses/mymblog', {
+      'uid': uid,
+      'page': '$page',
+      'feature': '0',
+      if (sinceId != null && sinceId.isNotEmpty) 'since_id': sinceId,
+    });
+    var warmed = false;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final cookieHeader = _desktopCookie();
+      final xsrf = _desktopXsrf();
+      try {
+        final root = await Api.getDesktop(
+          target,
+          cookieHeader,
+          referer: 'https://weibo.com/u/$uid',
+          xsrfToken: xsrf.isEmpty ? null : xsrf,
+        );
+        if (root.intOf('ok', 0) == 1 && root.obj('data') != null) {
+          return parseDesktopUserStatuses(
+            root,
+            uid: uid,
+            page: page,
+            currentSinceId: sinceId,
+          );
+        }
+        if (!warmed) {
+          warmed = true;
+          await _warmDesktopXsrf(cookieHeader);
+          continue;
+        }
+        throw ApiException(
+          _firstNonEmpty([root.str('message'), root.str('msg'), '加载失败']),
+        );
+      } on ApiHttpException catch (e) {
+        if (!warmed && (e.code == 400 || e.code == 403)) {
+          warmed = true;
+          await _warmDesktopXsrf(cookieHeader);
+          continue;
+        }
+        rethrow;
+      } on ApiException catch (e) {
+        if (!warmed && e.message == '响应不是 JSON') {
+          warmed = true;
+          await _warmDesktopXsrf(cookieHeader);
+          continue;
+        }
+        rethrow;
+      }
+    }
+    throw ApiException('加载失败');
+  }
 
   /// 主页「精选」：这个人的热门微博（`231002{uid}_-_HOTMBLOG`）。
   ///
@@ -3586,17 +4398,45 @@ class Repo extends ChangeNotifier {
   Future<FeedPage> favorites({String? cursor, bool force = false}) async =>
       FeedPage(store.favorites(), null);
 
+  /// 解析同城分页游标：格式 `p=<页码>|<原max_id>`（兼容旧版裸 `max_id`）。
+  /// `m.weibo.cn/api/feed/trendtop` 翻页时会返回相同 `max_id`，靠递增 `page` 并跳过缓存
+  /// 持续拉取新内容，避免第 3 页命中第 2 页磁盘缓存导致提前到底。
+  static ({int page, String? rawMaxId}) parseNearbyCursor(String? cursor) {
+    if (cursor == null || cursor.isEmpty) {
+      return (page: 1, rawMaxId: null);
+    }
+    if (cursor.startsWith('p=')) {
+      final sep = cursor.indexOf('|');
+      final pageStr = sep < 0 ? cursor.substring(2) : cursor.substring(2, sep);
+      final raw = sep < 0 ? '' : cursor.substring(sep + 1);
+      final page = math.max(1, int.tryParse(pageStr) ?? 1);
+      return (page: page, rawMaxId: raw.isEmpty ? null : raw);
+    }
+    return (page: 2, rawMaxId: cursor);
+  }
+
   Future<FeedPage> nearby(
     String lat,
     String lon, {
     String? maxId,
     bool force = false,
-  }) => _statusFeed(
-    'https://m.weibo.cn/api/feed/trendtop?containerid=102803_2222',
-    maxId,
-    force,
-    extra: {'lat': lat, 'lon': lon},
-  );
+  }) async {
+    final parsed = parseNearbyCursor(maxId);
+    final page = await _statusFeed(
+      'https://m.weibo.cn/api/feed/trendtop',
+      parsed.rawMaxId,
+      force || parsed.page > 1,
+      extra: {
+        'containerid': '102803_2222',
+        'lat': lat,
+        'lon': lon,
+        if (parsed.page > 1) 'page': '${parsed.page}',
+      },
+    );
+    if (page.items.isEmpty) return const FeedPage([], null);
+    final nextRaw = page.sinceId ?? parsed.rawMaxId ?? '';
+    return FeedPage(page.items, 'p=${parsed.page + 1}|$nextRaw');
+  }
 
   Future<List<NearbyPlace>> nearbyCities({bool force = false}) async {
     final root = await _get(

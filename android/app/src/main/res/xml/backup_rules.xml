@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- 保留草稿、收藏、浏览历史与本地设置；排除所有登录凭据与访客 Cookie 文件。 -->
+    <include domain="file" path="."/>
+    <exclude domain="file" path="session.json"/>
+    <exclude domain="file" path="session.json.tmp"/>
+    <exclude domain="file" path="accounts.json"/>
+    <exclude domain="file" path="accounts.json.tmp"/>
+    <exclude domain="file" path="visitor.json"/>
+    <exclude domain="file" path="visitor.json.tmp"/>
+</full-backup-content>

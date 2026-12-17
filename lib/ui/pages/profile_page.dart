@@ -293,9 +293,9 @@ class _ProfilePageState extends State<ProfilePage>
   Future<void> _toggleFollow() async {
     final repo = context.read<Repo>();
     final next = !_following;
-    var captcha = '';
-    // 关注/取关都可能被风控要求先验证；验证码弹窗取消就直接收手，
-    // 输完拿 `_code` 重发同一次操作，最多连续验证三次。
+    var verification = const <String, String>{};
+    // 关注/取关都可能被风控要求先验证；弹出官方易盾/极验人机验证或网页验证，
+    // 取消就直接收手，通过后带上验证凭据重发同一次操作，最多连续验证三次。
     for (var attempt = 0; attempt < 3; attempt++) {
       if (!mounted) return;
       setState(() => _following = next);
@@ -304,17 +304,45 @@ class _ProfilePageState extends State<ProfilePage>
           _uid,
           follow: next,
           user: _user,
-          captchaCode: captcha,
+          verification: verification,
         );
         if (mounted) showHoboToast(context, next ? '已关注' : '已取消关注');
         return;
       } on VerificationRequired catch (e) {
         if (!mounted) return;
         setState(() => _following = !next);
-        final code = await showHoboCaptchaDialog(context, message: e.message);
-        if (!mounted) return;
-        if (code == null || code.isEmpty) return;
-        captcha = code;
+        final result = await showHoboCaptchaDialog(
+          context,
+          message: e.message,
+          captchaId: e.captchaId,
+          validateType: e.validateType,
+          verifyUrl: e.verifyUrl,
+          fallbackUrl: 'https://m.weibo.cn/u/$_uid',
+        );
+        if (!mounted || result == null) return;
+        if (result.completedInWeb) {
+          // 用户在内置微博网页完成了验证（甚至可能顺手点了关注），先回源同步一次状态。
+          try {
+            final refreshed = await repo.profile(_uid, force: true);
+            if (!mounted) return;
+            if (refreshed != null) {
+              setState(() {
+                _user = refreshed;
+                _following = refreshed.following;
+              });
+              if (refreshed.following == next) {
+                showHoboToast(context, next ? '已关注' : '已取消关注');
+                return;
+              }
+            }
+          } on Object {
+            // 资料刷新失败就继续尝试直接重发一次关注。
+          }
+          verification = const {};
+          continue;
+        }
+        if (!result.hasFields) return;
+        verification = result.fields;
       } on Object catch (e) {
         if (!mounted) return;
         setState(() => _following = !next);

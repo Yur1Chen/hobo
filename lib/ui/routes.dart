@@ -161,23 +161,35 @@ void openVote(BuildContext context, String voteId, {Status? status}) {
   );
 }
 
-void openWeb(BuildContext context, String url, {String title = '网页'}) {
-  if (url.isEmpty) return;
-  pushPage(context, WebPage(url: url, title: title));
+Future<void> openWeb(BuildContext context, String url, {String title = '网页'}) {
+  if (url.isEmpty) return Future<void>.value();
+  return pushPage<void>(context, WebPage(url: url, title: title));
 }
 
 void openLogin(BuildContext context, {bool addAccount = false}) {
   pushPage(context, LoginPage(addAccount: addAccount));
 }
 
-Future<bool?> openCompose(BuildContext context, {String initialText = ''}) {
+Future<bool?> openCompose(
+  BuildContext context, {
+  String initialText = '',
+  List<String> initialImages = const [],
+  int? draftTime,
+}) {
   final repo = context.read<Repo>();
   if (!repo.hasSession()) {
     showHoboToast(context, '纯本地模式不能发微博，登录后可用', level: BannerLevel.warning);
     openLogin(context);
     return Future<bool?>.value();
   }
-  return pushPage<bool>(context, ComposePage(initialText: initialText));
+  return pushPage<bool>(
+    context,
+    ComposePage(
+      initialText: initialText,
+      initialImages: initialImages,
+      draftTime: draftTime,
+    ),
+  );
 }
 
 void openSettings(BuildContext context) {

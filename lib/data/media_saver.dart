@@ -305,9 +305,11 @@ class MediaSaver {
     String url, {
     String? cookie,
     String referer = 'https://m.weibo.cn/',
+    String? userAgent,
     void Function(int received, int total)? onProgress,
   }) async {
     final target = normalizeMediaUrl(url);
+    if (target.isEmpty) throw ApiException('视频地址为空');
     final dir = await getTemporaryDirectory();
     final file = File(
       p.join(
@@ -315,29 +317,46 @@ class MediaSaver {
         'hobo_${DateTime.now().millisecondsSinceEpoch}.mp4',
       ),
     );
+    final altReferer = referer == 'https://weibo.com/'
+        ? 'https://m.weibo.cn/'
+        : 'https://weibo.com/';
+    final primaryUa =
+        userAgent ??
+        (referer == 'https://weibo.com/' ? Api.desktopUa : Api.webUa);
+    final altUa = altReferer == 'https://weibo.com/'
+        ? Api.desktopUa
+        : Api.webUa;
+    final attempts = <(String ref, String ua, String? ck)>[
+      (referer, primaryUa, cookie),
+      (altReferer, altUa, cookie),
+      if (cookie != null && cookie.isNotEmpty) (referer, primaryUa, null),
+      if (cookie != null && cookie.isNotEmpty) (altReferer, altUa, null),
+    ];
     try {
-      int size;
-      try {
-        size = await Api.downloadToFile(
-          target,
-          file,
-          cookie: cookie,
-          referer: referer,
-          onProgress: onProgress,
-        );
-      } on ApiHttpException catch (e) {
-        final fallbackReferer = referer == 'https://weibo.com/'
-            ? 'https://m.weibo.cn/'
-            : 'https://weibo.com/';
-        if (e.code != 403) rethrow;
-        size = await Api.downloadToFile(
-          target,
-          file,
-          cookie: cookie,
-          referer: fallbackReferer,
-          onProgress: onProgress,
-        );
+      var size = 0;
+      Object? lastError;
+      for (final (ref, ua, ck) in attempts) {
+        if (file.existsSync()) file.deleteSync();
+        try {
+          size = await Api.downloadToFile(
+            target,
+            file,
+            cookie: ck,
+            referer: ref,
+            userAgent: ua,
+            onProgress: onProgress,
+          );
+          if (size > 0 && isValidVideoContainer(file)) {
+            lastError = null;
+            break;
+          }
+          lastError = ApiException(size <= 0 ? '视频内容为空' : '视频文件无效');
+        } on ApiHttpException catch (e) {
+          lastError = e;
+          if (e.code != 403 && e.code != 404) rethrow;
+        }
       }
+      if (lastError != null) throw lastError;
       if (size <= 0) throw ApiException('视频内容为空');
       final saved = await _channel.invokeMethod<String>('saveVideo', {
         'path': file.path,

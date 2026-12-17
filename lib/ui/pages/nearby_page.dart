@@ -34,11 +34,18 @@ class _NearbyPageState extends State<NearbyPage> {
     final settings = context.read<Settings>();
     final lat = settings.nearbyCustom ? settings.nearbyPlaceLat : 31.2304;
     final lon = settings.nearbyCustom ? settings.nearbyPlaceLon : 121.4737;
-    _feed = FeedController(
+    final previous = _feed;
+    final next = FeedController(
       (cursor, {required force}) =>
           context.read<Repo>().nearby('$lat', '$lon', maxId: cursor, force: force),
     );
-    _feed!.ensureLoaded();
+    if (mounted) {
+      setState(() => _feed = next);
+    } else {
+      _feed = next;
+    }
+    previous?.dispose();
+    next.ensureLoaded();
   }
 
   @override
@@ -69,14 +76,19 @@ class _NearbyPageState extends State<NearbyPage> {
       context,
       title: '选择城市',
       choices: [
-        const HoboChoice(
-          value: NearbyPlace('跟随设备定位', 31.2304, 121.4737),
+        HoboChoice(
+          value: const NearbyPlace('跟随设备定位', 31.2304, 121.4737),
           label: '跟随设备定位',
           subtitle: '按默认坐标浏览',
-          selected: true,
+          selected: !settings.nearbyCustom,
         ),
         for (final place in _cities)
-          HoboChoice(value: place, label: place.name),
+          HoboChoice(
+            value: place,
+            label: place.name,
+            selected:
+                settings.nearbyCustom && settings.nearbyPlaceName == place.name,
+          ),
       ],
     );
     if (picked == null || !mounted) return;
@@ -85,7 +97,7 @@ class _NearbyPageState extends State<NearbyPage> {
     } else {
       settings.applyNearbyPlace(picked.name, picked.lat, picked.lon);
     }
-    setState(_start);
+    _start();
   }
 
   @override

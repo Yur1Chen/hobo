@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/api.dart';
 import '../../data/media_saver.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
@@ -28,6 +29,23 @@ Future<void> saveAllVideosToGallery(
   final total = targets.length;
   var saved = 0;
   final failures = <Object>[];
+  final refreshedByStatus = <String, Status?>{};
+
+  Future<VideoInfo?> refreshVideo(VideoInfo video) async {
+    final sid = video.statusId.trim();
+    if (sid.isEmpty) return null;
+    if (!refreshedByStatus.containsKey(sid)) {
+      refreshedByStatus[sid] = await repo.refreshStatusForVideo(
+        sid,
+        preferDesktop: video.qualities.length > 2,
+      );
+    }
+    final freshStatus = refreshedByStatus[sid];
+    return freshStatus?.videoAt(video.index) ??
+        freshStatus?.retweeted?.videoAt(video.index) ??
+        freshStatus?.video ??
+        freshStatus?.retweeted?.video;
+  }
 
   for (var i = 0; i < total; i++) {
     if (banner != null && banner.mounted) {
@@ -35,10 +53,41 @@ Future<void> saveAllVideosToGallery(
         total > 1 ? '正在保存第 ${i + 1}/$total 个视频…' : '正在保存视频…',
       );
     }
+    var video = targets[i];
+    var url = normalizeMediaUrl(video.url);
+    var alreadyRefreshed = false;
+    if (isMediaUrlExpired(url) && video.statusId.isNotEmpty) {
+      final fresh = await refreshVideo(video);
+      alreadyRefreshed = true;
+      if (fresh != null && fresh.url.isNotEmpty) {
+        video = fresh;
+        url = normalizeMediaUrl(fresh.url);
+      }
+    }
     try {
-      await MediaSaver.saveVideo(targets[i].url, cookie: repo.cookie());
+      await MediaSaver.saveVideo(url, cookie: repo.cookie());
       saved++;
     } on Object catch (e) {
+      final retryable =
+          e is ApiException ||
+          (e is ApiHttpException &&
+              (e.code == 403 || e.code == 404 || e.code == 410));
+      if (retryable && !alreadyRefreshed && video.statusId.isNotEmpty) {
+        final fresh = await refreshVideo(video);
+        if (fresh != null && fresh.url.isNotEmpty) {
+          try {
+            await MediaSaver.saveVideo(
+              normalizeMediaUrl(fresh.url),
+              cookie: repo.cookie(),
+            );
+            saved++;
+            continue;
+          } on Object catch (retryErr) {
+            failures.add(retryErr);
+            continue;
+          }
+        }
+      }
       failures.add(e);
     }
   }

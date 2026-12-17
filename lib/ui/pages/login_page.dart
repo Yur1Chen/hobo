@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -33,19 +35,79 @@ class _LoginPageState extends State<LoginPage> {
   int _progress = 0;
   String? _error;
 
+  /// 添加账号前原账号的完整多域 Cookie：用户取消添加时把 WebView 恢复回原账号。
+  Map<String, String> _previousCookies = const {};
+  bool _loggedIn = false;
+  bool _restored = false;
+  bool _cancelling = false;
+
   @override
   void initState() {
     super.initState();
+    final repo = context.read<Repo>();
+    if (widget.addAccount) {
+      final active = repo.session;
+      if (active != null && active.loggedIn) {
+        _previousCookies = active.cookies.isNotEmpty
+            ? Map<String, String>.from(active.cookies)
+            : CookieVault.seed(active.cookie);
+      }
+    }
     if (widget.webSlotBuilder == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _setup());
     }
   }
 
+  @override
+  void dispose() {
+    if (widget.addAccount && !_loggedIn && !_restored) {
+      _restored = true;
+      if (_previousCookies.isNotEmpty) {
+        unawaited(CookieVault.inject(_previousCookies));
+      } else {
+        unawaited(CookieVault.clearWebViewCookies());
+      }
+    }
+    super.dispose();
+  }
+
+  Future<void> _restorePreviousIfNeeded() async {
+    if (!widget.addAccount || _loggedIn || _restored) return;
+    _restored = true;
+    if (_previousCookies.isNotEmpty) {
+      await CookieVault.inject(_previousCookies);
+    } else {
+      await CookieVault.clearWebViewCookies();
+    }
+  }
+
+  Future<void> _cancel() async {
+    if (_cancelling) return;
+    _cancelling = true;
+    await _restorePreviousIfNeeded();
+    if (!mounted) return;
+    final repo = context.read<Repo>();
+    if (!widget.addAccount && !repo.hasSession()) {
+      context.read<Settings>().applyLocalMode(true);
+    }
+    Navigator.of(context).pop(false);
+  }
+
   Future<void> _setup() async {
     final repo = context.read<Repo>();
-    // 站内 WebView 与 App 用同一份登录态：先把已有的 cookie 补进系统 CookieManager。
-    final existing = repo.session?.cookies ?? const <String, String>{};
-    if (existing.isNotEmpty) await CookieVault.plant(existing);
+    if (widget.addAccount) {
+      // 添加新账号时必须清空旧账号的 WebView 登录态，避免跳进 m.weibo.cn 后又自动识别原账号。
+      await CookieVault.clearWebViewCookies();
+    } else if (repo.hasSession()) {
+      final existing = repo.session?.cookies ?? const <String, String>{};
+      if (existing.isNotEmpty) {
+        await CookieVault.inject(existing);
+      }
+    } else {
+      // 退出登录或未登录态进入登录页，清掉可能残留的上一个账号 WebView 登录态。
+      await CookieVault.clearWebViewCookies();
+    }
+    if (!mounted) return;
     final controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setUserAgent(
@@ -101,6 +163,7 @@ class _LoginPageState extends State<LoginPage> {
         }
         return;
       }
+      _loggedIn = true;
       context.read<Settings>().applyLocalMode(false);
       showHoboToast(context, '登录成功：${account.name}');
       Navigator.of(context).pop(true);
@@ -131,6 +194,7 @@ class _LoginPageState extends State<LoginPage> {
         showHoboToast(context, 'Cookie 无效或已过期', level: BannerLevel.error);
         return;
       }
+      _loggedIn = true;
       context.read<Settings>().applyLocalMode(false);
       showHoboToast(context, '登录成功：${account.name}');
       Navigator.of(context).pop(true);
@@ -142,14 +206,17 @@ class _LoginPageState extends State<LoginPage> {
     final web = _web;
     final scheme = context.colorScheme;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
-    return HoboPage(
-      title: widget.addAccount ? '添加账号' : '登录',
-      leading: HoboBackButton(
-        onPressed: () {
-          Navigator.of(context).pop(false);
-          context.read<Settings>().applyLocalMode(true);
-        },
-      ),
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        unawaited(_cancel());
+      },
+      child: HoboPage(
+        title: widget.addAccount ? '添加账号' : '登录',
+        leading: HoboBackButton(
+          onPressed: () => unawaited(_cancel()),
+        ),
       actions: [
         HoboBarAction(label: '完成', onPressed: _checking ? null : _tryLogin),
       ],
@@ -213,20 +280,23 @@ class _LoginPageState extends State<LoginPage> {
                     label: '粘贴 Cookie',
                     onPressed: _manualCookie,
                   ),
-                  const SizedBox(width: 12),
-                  _FootButton(
-                    label: '不登录，纯本地浏览',
-                    onPressed: () async {
-                      await context.read<Repo>().enterLocalMode();
-                      if (!mounted) return;
-                      Navigator.of(context).pop(false);
-                    },
-                  ),
+                  if (!widget.addAccount) ...[
+                    const SizedBox(width: 12),
+                    _FootButton(
+                      label: '不登录，纯本地浏览',
+                      onPressed: () async {
+                        await context.read<Repo>().enterLocalMode();
+                        if (!mounted) return;
+                        Navigator.of(context).pop(false);
+                      },
+                    ),
+                  ],
                 ],
               ),
             ),
           ],
         ),
+      ),
       ),
     );
   }

@@ -43,13 +43,61 @@ bool isDirectVideoMediaUrl(String url) {
       path.endsWith('.webm')) {
     return true;
   }
+  const nonVideo = [
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.gif',
+    '.webp',
+    '.srt',
+    '.vtt',
+    '.ass',
+  ];
+  if (nonVideo.any(path.endsWith)) return false;
   final uri = Uri.tryParse(trimmed);
   final host = uri?.host.toLowerCase() ?? '';
   if ((host.endsWith('.weibocdn.com') || host.endsWith('.sinaimg.cn')) &&
-      (lower.contains('kid=unistore,video') || lower.contains('label=mp4_'))) {
+      (lower.contains('kid=unistore,video') ||
+          lower.contains('label=mp4_') ||
+          lower.contains('label=hevc_') ||
+          lower.contains('label=flv_'))) {
     return true;
   }
   return false;
+}
+
+/// 在真正拉起 ExoPlayer 之前判断是否应当先回源刷新新鲜签名地址：
+/// 信息流续看快照 / 收藏 / 历史里的视频链接往往带已过期的 `Expires`。
+bool shouldRefreshVideoBeforePlayback(
+  VideoInfo video,
+  VideoQuality? selected, {
+  DateTime? now,
+}) {
+  if (video.statusId.trim().isEmpty) return false;
+  final primary = normalizeMediaUrl(selected?.url ?? video.url);
+  if (primary.isEmpty || !isDirectVideoMediaUrl(primary)) return true;
+  if (isMediaUrlExpired(primary, now: now)) return true;
+  return false;
+}
+
+/// 回源拿到新鲜清晰度列表后，尽量对齐用户刚才选中（或偏好）的那一档清晰度。
+VideoQuality? matchQualityAfterRefresh(
+  VideoInfo fresh,
+  VideoQuality? preferred,
+) {
+  if (preferred == null || fresh.qualities.isEmpty) return fresh.current;
+  final targetLabel = preferred.label.trim();
+  if (targetLabel.isNotEmpty) {
+    for (final q in fresh.qualities) {
+      if (q.label.trim() == targetLabel) return q;
+    }
+  }
+  if (preferred.height > 0) {
+    for (final q in fresh.qualities) {
+      if (q.height == preferred.height) return q;
+    }
+  }
+  return fresh.current;
 }
 
 /// 单次播放器初始化尝试：包含目标地址、请求头与命中的清晰度档位。
@@ -182,6 +230,9 @@ class _VideoPageState extends State<VideoPage> {
   late VideoQuality? _quality = _video.current;
   late VideoSpeed _speed = VideoSpeed.normal;
 
+  /// 防止连续切条/切清晰度时旧的异步初始化结果覆盖新状态。
+  int _initEpoch = 0;
+
   /// 已尝试从网页版详情补全清晰度的视频下标；以及本次网络默认选低档标记。
   final Set<int> _enrichedIndexes = {};
   bool _preferLowest = false;
@@ -251,32 +302,63 @@ class _VideoPageState extends State<VideoPage> {
     return fresh;
   }
 
+  bool _preferDesktopRefresh(VideoInfo video) =>
+      video.qualities.length > 2 ||
+      video.qualities.any((q) => q.height >= 1080 || q.width >= 1920);
+
   Future<VideoInfo?> _refreshVideoInfo() async {
     final statusId = _video.statusId.trim();
     if (statusId.isEmpty) return null;
-    final repo = context.read<Repo>();
     try {
-      final desktop = _videoFromStatus(
-        await repo.desktopDetail(statusId, force: true),
-        _video.index,
+      final status = await context.read<Repo>().refreshStatusForVideo(
+        statusId,
+        preferDesktop: _preferDesktopRefresh(_video),
       );
-      if (desktop != null) return desktop;
-    } on Object {
-      // 落到移动端详情兜底。
-    }
-    try {
-      final fresh = _videoFromStatus(
-        await repo.detail(statusId, force: true),
-        _video.index,
-      );
+      if (status == null) return null;
+      final freshList = status.videos.isNotEmpty
+          ? status.videos
+          : (status.retweeted?.videos ?? const <VideoInfo>[]);
+      if (freshList.length == _videos.length) {
+        for (var i = 0; i < freshList.length; i++) {
+          if (freshList[i].url.isNotEmpty) _videos[i] = freshList[i];
+        }
+      }
+      final fresh = _videoFromStatus(status, _index);
+      if (fresh == null || fresh.url.isEmpty) return null;
       return fresh;
     } on Object {
       return null;
     }
   }
 
+  VideoQuality? _qualityAfterRefresh(VideoInfo fresh, VideoQuality? preferred) {
+    VideoQuality? matched;
+    if (preferred != null) {
+      final label = preferred.label.trim();
+      if (label.isNotEmpty) {
+        for (final q in fresh.qualities) {
+          if (q.label.trim() == label) {
+            matched = q;
+            break;
+          }
+        }
+      }
+      if (matched == null && preferred.height > 0) {
+        for (final q in fresh.qualities) {
+          if (q.height == preferred.height) {
+            matched = q;
+            break;
+          }
+        }
+      }
+    }
+    return matched ??
+        defaultVideoQuality(fresh, preferLowest: _preferLowest) ??
+        fresh.current;
+  }
+
   /// 首次/切条前：必要时用网页版详情补全多清晰度，再按当前网络选默认档。
-  Future<void> _prepareCurrent() async {
+  Future<void> _prepareCurrent(int epoch) async {
     final index = _index;
     final video = _videos[index];
     final statusId = video.statusId.trim();
@@ -295,6 +377,7 @@ class _VideoPageState extends State<VideoPage> {
         final fresh = _videoFromStatus(status, index);
         if (mounted &&
             _index == index &&
+            epoch == _initEpoch &&
             fresh != null &&
             fresh.qualities.length >= _videos[index].qualities.length) {
           setState(() => _videos[index] = fresh);
@@ -304,7 +387,7 @@ class _VideoPageState extends State<VideoPage> {
       }
     }
     final kind = await NetworkInfo.activeKind();
-    if (!mounted || _index != index) return;
+    if (!mounted || _index != index || epoch != _initEpoch) return;
     _preferLowest = kind == NetworkKind.mobile;
     final routed = defaultVideoQuality(
       _videos[index],
@@ -323,6 +406,7 @@ class _VideoPageState extends State<VideoPage> {
       _advancing = false;
       return;
     }
+    _initEpoch++;
     final previous = _controller;
     _hideTimer?.cancel();
     setState(() {
@@ -353,28 +437,36 @@ class _VideoPageState extends State<VideoPage> {
     bool play = true,
     bool allowRefresh = true,
   }) async {
+    final epoch = ++_initEpoch;
     final switching = _controller != null;
     if (!switching) {
-      await _prepareCurrent();
-      if (!mounted) return false;
+      await _prepareCurrent(epoch);
+      if (!mounted || epoch != _initEpoch) return false;
     }
+
+    // 过期快照 / 收藏 / 历史链接先回源刷新，避免每档都白等播放器报错。
+    if (allowRefresh &&
+        _video.statusId.isNotEmpty &&
+        shouldRefreshVideoBeforePlayback(_video, _quality)) {
+      final preferred = _quality;
+      final fresh = await _refreshVideoInfo();
+      if (!mounted || epoch != _initEpoch) return false;
+      if (fresh != null && fresh.url.isNotEmpty) {
+        setState(() {
+          _videos[_index] = fresh;
+          _quality = _qualityAfterRefresh(fresh, preferred);
+        });
+        return _init(startAt: startAt, play: play, allowRefresh: false);
+      }
+    }
+
     final attempts = buildVideoPlaybackAttempts(
       _video,
       _quality,
       allowFallback: !switching && !_preferLowest,
     );
     if (attempts.isEmpty) {
-      if (!switching && allowRefresh && _video.statusId.isNotEmpty) {
-        final fresh = await _refreshVideoInfo();
-        if (!mounted) return false;
-        if (fresh != null) {
-          setState(() {
-            _videos[_index] = fresh;
-            _quality = fresh.current;
-          });
-          return _init(startAt: startAt, play: play, allowRefresh: false);
-        }
-      }
+      if (!mounted || epoch != _initEpoch) return false;
       setState(() {
         _loading = false;
         _error = '这一条不是视频直链';
@@ -382,30 +474,19 @@ class _VideoPageState extends State<VideoPage> {
       return false;
     }
 
-    // 首次加载时如果所有候选签名都已过期（常见于冷启动恢复的旧快照），
-    // 不要依次去撞 403：先回源刷新详情拿新签名地址再初始化播放器。
-    var triedRefresh = false;
-    if (!switching &&
-        allowRefresh &&
-        _video.statusId.isNotEmpty &&
-        attempts.every((attempt) => isMediaUrlExpired(attempt.url))) {
-      triedRefresh = true;
-      final fresh = await _refreshVideoInfo();
-      if (!mounted) return false;
-      if (fresh != null && fresh.url.isNotEmpty) {
-        setState(() {
-          _videos[_index] = fresh;
-          _quality = fresh.current;
-        });
-        return _init(startAt: startAt, play: play, allowRefresh: false);
-      }
-    }
-
     final repo = context.read<Repo>();
     final cookie = repo.cookie();
     Object? lastError;
 
     for (final attempt in attempts) {
+      if (!mounted || epoch != _initEpoch) return false;
+      // 未刷新前如果轮到了已过期的兜底档位，立刻转入回源刷新。
+      if (!switching &&
+          allowRefresh &&
+          _video.statusId.isNotEmpty &&
+          isMediaUrlExpired(attempt.url)) {
+        break;
+      }
       final controller = VideoPlayerController.networkUrl(
         Uri.parse(attempt.url),
         httpHeaders: {
@@ -415,8 +496,8 @@ class _VideoPageState extends State<VideoPage> {
         },
       );
       try {
-        await controller.initialize();
-        if (!mounted) {
+        await controller.initialize().timeout(const Duration(seconds: 15));
+        if (!mounted || epoch != _initEpoch) {
           await controller.dispose();
           return false;
         }
@@ -441,29 +522,26 @@ class _VideoPageState extends State<VideoPage> {
       } on Object catch (e) {
         lastError = e;
         await controller.dispose();
-        if (!mounted) return false;
+        if (!mounted || epoch != _initEpoch) return false;
       }
     }
 
-    // 列表缓存超过一小时（或收藏/历史里的旧条目）时，微博视频签名会过期返回 403；
-    // 首次加载全部候选均失败时回源拉一次最新详情再重试一轮。
-    if (!switching &&
-        allowRefresh &&
-        !triedRefresh &&
-        _video.statusId.isNotEmpty) {
+    // 首次加载或切换清晰度因签名过期/403/404 失败时，回源拉一次最新详情再重试一轮。
+    if (allowRefresh && _video.statusId.isNotEmpty) {
+      final preferred = _quality;
       final fresh = await _refreshVideoInfo();
-      if (!mounted) return false;
+      if (!mounted || epoch != _initEpoch) return false;
       if (fresh != null && fresh.url.isNotEmpty) {
         setState(() {
           _videos[_index] = fresh;
-          _quality = fresh.current;
+          _quality = _qualityAfterRefresh(fresh, preferred);
         });
         return _init(startAt: startAt, play: play, allowRefresh: false);
       }
     }
 
     // 换清晰度失败时保留原来那一档，别把正在看的画面弄没。
-    if (!mounted) return false;
+    if (!mounted || epoch != _initEpoch) return false;
     if (_controller != null) {
       setState(() => _loading = false);
       showHoboToast(context, '切换清晰度失败：$lastError', level: BannerLevel.error);
@@ -652,15 +730,99 @@ class _VideoPageState extends State<VideoPage> {
       _saving = true;
       _saveProgress = 0;
     });
+    final repo = context.read<Repo>();
+    final cookie = repo.cookie();
     try {
-      await MediaSaver.saveVideo(
-        _url,
-        cookie: context.read<Repo>().cookie(),
+      var targetUrl = _url;
+      var referer = 'https://m.weibo.cn/';
+      var userAgent = Api.webUa;
+      var useCookie = cookie != null && cookie.isNotEmpty;
+      var refreshed = false;
+
+      // 快照地址已过期时，下载前先回源拿新鲜链接，避免直接撞 403/404。
+      if ((targetUrl.isEmpty || isMediaUrlExpired(targetUrl)) &&
+          _video.statusId.isNotEmpty) {
+        final preferred = _quality;
+        final fresh = await _refreshVideoInfo();
+        refreshed = true;
+        if (mounted && fresh != null && fresh.url.isNotEmpty) {
+          final matched = _qualityAfterRefresh(fresh, preferred);
+          setState(() {
+            _videos[_index] = fresh;
+            if (_controller == null) _quality = matched;
+          });
+          targetUrl = normalizeMediaUrl(matched?.url ?? fresh.url);
+        }
+      }
+
+      Future<void> tryDownload(String url) => MediaSaver.saveVideo(
+        url,
+        cookie: useCookie ? cookie : null,
+        referer: referer,
+        userAgent: userAgent,
         onProgress: (received, total) {
           if (!mounted || total <= 0) return;
           setState(() => _saveProgress = received / total);
         },
       );
+
+      try {
+        await tryDownload(targetUrl);
+      } on Object catch (firstError) {
+        final retryable =
+            firstError is ApiException ||
+            (firstError is ApiHttpException &&
+                (firstError.code == 403 ||
+                    firstError.code == 404 ||
+                    firstError.code == 410));
+        if (!retryable) rethrow;
+        final candidates = <String>[];
+        if (!refreshed && _video.statusId.isNotEmpty) {
+          final preferred = _quality;
+          final fresh = await _refreshVideoInfo();
+          if (fresh != null && fresh.url.isNotEmpty) {
+            final matched = _qualityAfterRefresh(fresh, preferred);
+            if (mounted) {
+              setState(() {
+                _videos[_index] = fresh;
+                if (_controller == null) _quality = matched;
+              });
+            }
+            final freshPrimary = normalizeMediaUrl(matched?.url ?? fresh.url);
+            if (freshPrimary.isNotEmpty) candidates.add(freshPrimary);
+            for (final q in fresh.qualities) {
+              final u = normalizeMediaUrl(q.url);
+              if (u.isNotEmpty && !candidates.contains(u)) candidates.add(u);
+            }
+          }
+        }
+        for (final q in _video.qualities) {
+          final u = normalizeMediaUrl(q.url);
+          if (u.isNotEmpty &&
+              u != targetUrl &&
+              !isMediaUrlExpired(u) &&
+              !candidates.contains(u)) {
+            candidates.add(u);
+          }
+        }
+        if (candidates.isEmpty) rethrow;
+        Object? lastErr = firstError;
+        var ok = false;
+        referer = 'https://m.weibo.cn/';
+        userAgent = Api.webUa;
+        useCookie = cookie != null && cookie.isNotEmpty;
+        for (final candidate in candidates) {
+          try {
+            await tryDownload(candidate);
+            ok = true;
+            break;
+          } on Object catch (e) {
+            lastErr = e;
+          }
+        }
+        if (!ok) throw lastErr!;
+      }
+
       if (mounted) showHoboToast(context, '已保存视频到相册');
     } on Object catch (e) {
       if (mounted) {

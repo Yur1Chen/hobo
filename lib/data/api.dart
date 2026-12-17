@@ -62,7 +62,12 @@ class Api {
       '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
   /// 每收到一次微博响应，就把里面的 `Set-Cookie` 交出去，由 [Repo] 收进 cookie 表。
-  static void Function(Uri url, List<String> setCookies)? cookieSink;
+  static void Function(
+    Uri url,
+    List<String> setCookies,
+    String? requestCookie,
+  )?
+  cookieSink;
 
   static CacheStore? cache;
 
@@ -98,7 +103,10 @@ class Api {
             final uri = Uri.tryParse(request.uri.toString());
             if (uri != null) {
               try {
-                sink(uri, setCookies);
+                final requestCookie =
+                    request.headers['Cookie']?.toString() ??
+                    request.headers['cookie']?.toString();
+                sink(uri, setCookies, requestCookie);
               } on Object {
                 // 回收失败不影响这次请求。
               }
@@ -113,7 +121,9 @@ class Api {
 
   static String url(String base, [Map<String, String?> params = const {}]) {
     final uri = Uri.parse(base);
-    final merged = <String, String>{};
+    // 保留 base 里原本带的查询参数（例如 trendtop?containerid=102803_2222），
+    // 再用 params 覆盖或追加，避免把原有参数静默清空。
+    final merged = Map<String, String>.from(uri.queryParameters);
     for (final entry in params.entries) {
       final value = entry.value;
       if (value != null) merged[entry.key] = value;
@@ -340,12 +350,13 @@ class Api {
     File file, {
     String? cookie,
     String referer = 'https://m.weibo.cn/',
+    String userAgent = webUa,
     void Function(int received, int total)? onProgress,
   }) async {
     final response = await _dio.download(
       target,
       file.path,
-      options: Options(headers: _mediaHeaders(cookie, referer)),
+      options: Options(headers: _mediaHeaders(cookie, referer, userAgent)),
       onReceiveProgress: onProgress,
     );
     final status = response.statusCode ?? 0;
@@ -356,8 +367,12 @@ class Api {
     return file.existsSync() ? file.lengthSync() : 0;
   }
 
-  static Map<String, String> _mediaHeaders(String? cookie, String referer) => {
-    'User-Agent': webUa,
+  static Map<String, String> _mediaHeaders(
+    String? cookie,
+    String referer, [
+    String userAgent = webUa,
+  ]) => {
+    'User-Agent': userAgent,
     'Referer': referer,
     if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
   };
@@ -414,8 +429,21 @@ class Api {
     for (final entry in extra.entries) {
       form.fields.add(MapEntry(entry.key, entry.value));
     }
+    DioMediaType? contentType;
+    try {
+      if (mime.contains('/')) contentType = DioMediaType.parse(mime);
+    } on Object {
+      contentType = null;
+    }
     form.files.add(
-      MapEntry(field, MultipartFile.fromBytes(bytes, filename: fileName)),
+      MapEntry(
+        field,
+        MultipartFile.fromBytes(
+          bytes,
+          filename: fileName,
+          contentType: contentType,
+        ),
+      ),
     );
     return _request(
       target,

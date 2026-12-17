@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -474,7 +475,10 @@ class _DraftsPageState extends State<DraftsPage> {
               message: '发布页退出时可以选择存草稿',
               icon: HoboGlyphs.edit,
               action: TextButton(
-                onPressed: () => openCompose(context),
+                onPressed: () async {
+                  await openCompose(context);
+                  if (mounted) _load();
+                },
                 child: const Text('去发微博'),
               ),
             )
@@ -489,9 +493,19 @@ class _DraftsPageState extends State<DraftsPage> {
               separatorBuilder: (_, _) => const SizedBox(height: 8),
               itemBuilder: (context, index) {
                 final draft = _items[index];
+                final hasText = draft.text.trim().isNotEmpty;
+                final hasImages = draft.images.isNotEmpty;
                 return HoboCard(
                   padding: const EdgeInsets.all(14),
-                  onPressed: () => openCompose(context, initialText: draft.text),
+                  onPressed: () async {
+                    await openCompose(
+                      context,
+                      initialText: draft.text,
+                      initialImages: draft.images,
+                      draftTime: draft.time,
+                    );
+                    if (mounted) _load();
+                  },
                   onLongPress: () async {
                     final ok = await showHoboConfirm(
                       context,
@@ -503,19 +517,110 @@ class _DraftsPageState extends State<DraftsPage> {
                       _load();
                     }
                   },
-                  child: Text(
-                    draft.text,
-                    maxLines: 4,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTextStyle.body.of(context).copyWith(
-                      fontSize: 14,
-                      height: 1.4,
-                      color: context.colorScheme.onSurface,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (hasText)
+                        Text(
+                          draft.text,
+                          maxLines: 4,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTextStyle.body.of(context).copyWith(
+                            fontSize: 14,
+                            height: 1.4,
+                            color: context.colorScheme.onSurface,
+                          ),
+                        )
+                      else if (hasImages)
+                        Text(
+                          '图片草稿（${draft.images.length} 张）',
+                          style: AppTextStyle.body.of(context).copyWith(
+                            fontSize: 14,
+                            color: context.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      if (hasImages) ...[
+                        const SizedBox(height: 8),
+                        _DraftThumbs(paths: draft.images),
+                      ],
+                      if (draft.time > 0) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          [
+                            formatWeiboTime('${draft.time}'),
+                            if (hasText && hasImages) '${draft.images.length} 张图片',
+                          ].join(' · '),
+                          style: AppTextStyle.caption1.of(context).copyWith(
+                            fontSize: 11,
+                            color: context.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 );
               },
             ),
+    );
+  }
+}
+
+class _DraftThumbs extends StatelessWidget {
+  const _DraftThumbs({required this.paths});
+
+  final List<String> paths;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final shown = paths.take(4).toList();
+    final extra = paths.length - shown.length;
+    return Row(
+      children: [
+        for (var i = 0; i < shown.length; i++) ...[
+          if (i > 0) const SizedBox(width: 6),
+          ClipRSuperellipse(
+            borderRadius: BorderRadius.circular(AppCorner.sm),
+            child: SizedBox(
+              width: 52,
+              height: 52,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Image.file(
+                    File(shown[i]),
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => ColoredBox(
+                      color: scheme.surfaceContainerHighest,
+                      child: Center(
+                        child: GlyphIcon(
+                          HoboGlyphs.image,
+                          size: 18,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (i == shown.length - 1 && extra > 0)
+                    ColoredBox(
+                      color: const Color(0x88000000),
+                      child: Center(
+                        child: Text(
+                          '+$extra',
+                          style: AppTextStyle.caption1.of(context).copyWith(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: const Color(0xFFFFFFFF),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
@@ -593,7 +698,7 @@ class _AccountsPageState extends State<AccountsPage> {
             children: [
               HoboRow(
                 title: '纯本地浏览',
-                subtitle: context.watch<Settings>().localMode
+                subtitle: context.watch<Settings>().localMode && !repo.hasSession()
                     ? '已开启（无登录态只读）'
                     : '未开启',
                 leading: const GlyphIcon(HoboGlyphs.link, size: 20),

@@ -105,7 +105,7 @@ class Store {
     }
   }
 
-  void _enqueueDiskOp(String name, Future<void> Function() op) {
+  Future<void> _enqueueDiskOp(String name, Future<void> Function() op) {
     final previous = _writeQueues[name] ?? Future<void>.value();
     final next = previous.then((_) async {
       try {
@@ -116,9 +116,15 @@ class Store {
     });
     _writeQueues[name] = next;
     unawaited(next);
+    return next;
   }
 
-  void _write(String name, Object value) {
+  /// 等待所有已排队的异步写盘完成（测试与关键路径收尾用）。
+  Future<void> flushWrites() async {
+    await Future.wait(_writeQueues.values.toList());
+  }
+
+  void _write(String name, Object value, {bool flush = false}) {
     final String encoded;
     try {
       encoded = jsonEncode(value);
@@ -130,7 +136,10 @@ class Store {
     final version = _nextWriteVersion(name);
     final file = _file(name);
     final tmp = File('${file.path}.tmp');
-    _enqueueDiskOp(name, () => _writeEncoded(name, version, encoded, file, tmp));
+    _enqueueDiskOp(
+      name,
+      () => _writeEncoded(name, version, encoded, file, tmp, flush: flush),
+    );
   }
 
   Future<void> _writeEncoded(
@@ -138,20 +147,25 @@ class Store {
     int version,
     String encoded,
     File file,
-    File tmp,
-  ) async {
+    File tmp, {
+    bool flush = false,
+  }) async {
     if (_writeVersions[name] != version) {
       await _deleteQuietly(tmp);
       return;
     }
     if (!await _dir.exists()) return;
-    await tmp.writeAsString(encoded, flush: false);
+    await tmp.writeAsString(encoded, flush: flush);
     if (_writeVersions[name] != version) {
       await _deleteQuietly(tmp);
       return;
     }
-    if (await file.exists()) await file.delete();
-    await tmp.rename(file.path);
+    try {
+      await tmp.rename(file.path);
+    } on FileSystemException {
+      if (await file.exists()) await file.delete();
+      await tmp.rename(file.path);
+    }
   }
 
   /// 大体积快照（如 60 条信息流续看缓存）把 JSON 序列化移到后台 Isolate，
@@ -241,14 +255,17 @@ class Store {
     String uid = '',
     Map<String, String>? cookies,
   }) {
+    final table = (cookies != null && cookies.isNotEmpty)
+        ? cookies
+        : CookieVault.seed(cookie);
     _write('session.json', {
       'source': 'web',
       'cookie': cookie,
       'uid': uid,
       'savedAt': DateTime.now().millisecondsSinceEpoch,
       'loginType': 1,
-      'cookies': cookies ?? CookieVault.seed(cookie),
-    });
+      'cookies': table,
+    }, flush: true);
   }
 
   void saveClientSession({
@@ -294,15 +311,21 @@ class Store {
     _write('session.json', o);
   }
 
-  /// 只更新 cookie 表：网页端每次响应都可能滚动下发 `SUB` / `ALF`，收到就落盘。
+  /// 只更新 cookie 表：网页端每次响应都可能滚动下发 `SUB` / `ALF`，收到就落盘，
+  /// 同时把多域 cookie 同步写回对应账号记录，切号回来时不会丢 `.weibo.com` 等域。
   void updateCookies(Map<String, String> cookies) {
     final o = _readObject('session.json');
     if (o.isEmpty) return;
     final merged = <String, String>{..._cookieMap(o['cookies']), ...cookies};
+    final header = CookieVault.header(merged, 'm.weibo.cn');
     o['cookies'] = merged;
-    o['cookie'] = CookieVault.header(merged, 'm.weibo.cn');
+    if (header.isNotEmpty) o['cookie'] = header;
     o['savedAt'] = DateTime.now().millisecondsSinceEpoch;
-    _write('session.json', o);
+    _write('session.json', o, flush: true);
+    final uid = o['uid']?.toString() ?? '';
+    if (uid.isNotEmpty && header.contains('SUB=')) {
+      updateAccountCookies(uid, merged, cookie: header);
+    }
   }
 
   void clearSession() {
@@ -342,7 +365,11 @@ class Store {
   List<Account> accounts() {
     final out = <Account>[];
     for (final o in _readArray('accounts.json')) {
-      final cookie = o['cookie']?.toString() ?? '';
+      final cookies = _cookieMap(o['cookies']);
+      var cookie = o['cookie']?.toString() ?? '';
+      if (cookie.isEmpty && cookies.isNotEmpty) {
+        cookie = CookieVault.header(cookies, 'm.weibo.cn');
+      }
       if (cookie.isEmpty) continue;
       out.add(
         Account(
@@ -352,6 +379,7 @@ class Store {
           cookie: cookie,
           gsid: o['gsid']?.toString() ?? '',
           gsidAt: _toInt(o['gsidAt']),
+          cookies: cookies,
         ),
       );
     }
@@ -360,6 +388,9 @@ class Store {
 
   void saveAccount(Account account) {
     final existing = _readArray('accounts.json');
+    final table = account.cookies.isNotEmpty
+        ? account.cookies
+        : CookieVault.seed(account.cookie);
     final out = <Map<String, dynamic>>[
       {
         'uid': account.uid,
@@ -368,6 +399,7 @@ class Store {
         'cookie': account.cookie,
         'gsid': account.gsid,
         'gsidAt': account.gsidAt,
+        'cookies': table,
       },
     ];
     for (final old in existing) {
@@ -375,45 +407,214 @@ class Store {
       if (old['uid']?.toString() == account.uid) continue;
       out.add(old);
     }
-    _write('accounts.json', out);
+    _write('accounts.json', out, flush: true);
+  }
+
+  /// Cookie 续期时同步更新账号表里对应 uid 的多域 Cookie。
+  void updateAccountCookies(
+    String uid,
+    Map<String, String> cookies, {
+    String? cookie,
+  }) {
+    if (uid.isEmpty || cookies.isEmpty) return;
+    final existing = _readArray('accounts.json');
+    if (existing.isEmpty) return;
+    var changed = false;
+    final out = <Map<String, dynamic>>[];
+    for (final raw in existing) {
+      if (raw['uid']?.toString() == uid) {
+        final copy = Map<String, dynamic>.from(raw);
+        copy['cookies'] = Map<String, String>.from(cookies);
+        if (cookie != null && cookie.isNotEmpty) {
+          copy['cookie'] = cookie;
+        }
+        out.add(copy);
+        changed = true;
+      } else {
+        out.add(raw);
+      }
+    }
+    if (changed) _write('accounts.json', out, flush: true);
   }
 
   void removeAccount(String uid) {
     _write('accounts.json', [
       for (final o in _readArray('accounts.json'))
         if (o['uid']?.toString() != uid) o,
-    ]);
+    ], flush: true);
   }
 
   // ---- 草稿 ----
 
+  Directory _draftImagesDir() => Directory(p.join(_dir.path, 'draft_images'));
+
   List<Draft> drafts() => [
     for (final o in _readArray('drafts.json'))
-      Draft(o['text']?.toString() ?? '', _toInt(o['time'])),
+      Draft(
+        o['text']?.toString() ?? '',
+        _toInt(o['time']),
+        images: [
+          for (final item in (o['images'] is List
+              ? o['images'] as List
+              : const []))
+            if (item != null && item.toString().trim().isNotEmpty)
+              item.toString().trim(),
+        ],
+      ),
   ];
 
-  void addDraft(String text) {
-    if (text.trim().isEmpty) return;
+  /// 把发布页选中的图片落到应用私有目录 `draft_images/`，避免系统清理临时缓存导致草稿丢图。
+  /// 已经在 `draft_images/` 里的路径直接复用，不重复拷贝。
+  ///
+  /// 文件写入与 [drafts.json] 的写盘/孤立图清理共用同一队列，避免先前的清理任务
+  /// 扫描目录时把刚写入、尚未被草稿引用到的图片误删。
+  Future<List<String>> persistDraftImages(
+    List<({List<int> bytes, String? sourcePath, String mime})> items,
+  ) async {
+    if (items.isEmpty) return const [];
+    final out = <String>[];
+    Object? failure;
+    StackTrace? failureStack;
+    final task = _enqueueDiskOp('drafts.json', () async {
+      try {
+        final dir = _draftImagesDir();
+        await dir.create(recursive: true);
+        final dirPath = p.normalize(dir.path);
+        final stamp = DateTime.now().microsecondsSinceEpoch;
+        for (var i = 0; i < items.length; i++) {
+          final item = items[i];
+          final existingPath = item.sourcePath?.trim() ?? '';
+          if (existingPath.isNotEmpty &&
+              p.isWithin(dirPath, p.normalize(existingPath)) &&
+              File(existingPath).existsSync()) {
+            out.add(existingPath);
+            continue;
+          }
+          if (item.bytes.isEmpty) continue;
+          final ext = _draftImageExt(item.mime, existingPath);
+          final target = File(p.join(dir.path, 'draft_${stamp}_$i.$ext'));
+          await target.writeAsBytes(item.bytes, flush: true);
+          out.add(target.path);
+        }
+      } on Object catch (e, st) {
+        failure = e;
+        failureStack = st;
+      }
+    });
+    await task;
+    if (failure != null) {
+      Error.throwWithStackTrace(
+        failure!,
+        failureStack ?? StackTrace.current,
+      );
+    }
+    return out;
+  }
+
+  static String _draftImageExt(String mime, String path) {
+    final lower = mime.toLowerCase();
+    if (lower.contains('png')) return 'png';
+    if (lower.contains('gif')) return 'gif';
+    if (lower.contains('webp')) return 'webp';
+    final fromPath = p.extension(path).replaceFirst('.', '').toLowerCase();
+    if (const {'jpg', 'jpeg', 'png', 'gif', 'webp'}.contains(fromPath)) {
+      return fromPath == 'jpeg' ? 'jpg' : fromPath;
+    }
+    return 'jpg';
+  }
+
+  /// 保存草稿（支持纯文字、纯图片或图文混合）。
+  ///
+  /// 传 [replaceTime] 时更新对应的来源草稿，避免再次存稿出现重复条目。
+  /// 只有真正写入内容时才返回 true；空内容返回 false，界面不得误报保存成功。
+  bool addDraft(
+    String text, {
+    List<String> images = const [],
+    int? replaceTime,
+  }) {
+    final cleanImages = [
+      for (final path in images)
+        if (path.trim().isNotEmpty) path.trim(),
+    ];
+    if (text.trim().isEmpty && cleanImages.isEmpty) return false;
     final existing = _readArray('drafts.json');
+    var time = DateTime.now().millisecondsSinceEpoch;
+    for (final o in existing) {
+      final t = _toInt(o['time']);
+      if (t >= time) time = t + 1;
+    }
     final out = <Map<String, dynamic>>[
-      {'text': text, 'time': DateTime.now().millisecondsSinceEpoch},
+      {
+        'text': text,
+        'time': time,
+        if (cleanImages.isNotEmpty) 'images': cleanImages,
+      },
     ];
     for (final o in existing) {
       if (out.length >= 50) break;
-      if (o['text']?.toString() == text) continue;
+      if (replaceTime != null && _toInt(o['time']) == replaceTime) continue;
+      final oldImages = o['images'] is List
+          ? [for (final e in o['images'] as List) e.toString()]
+          : const <String>[];
+      if (o['text']?.toString() == text &&
+          _sameStringList(oldImages, cleanImages)) {
+        continue;
+      }
       out.add(o);
     }
-    _write('drafts.json', out);
+    _write('drafts.json', out, flush: true);
+    _pruneOrphanDraftImages();
+    return true;
   }
 
   void removeDraft(int time) {
-    _write('drafts.json', [
+    final out = [
       for (final o in _readArray('drafts.json'))
         if (_toInt(o['time']) != time) o,
-    ]);
+    ];
+    _write('drafts.json', out, flush: true);
+    _pruneOrphanDraftImages();
   }
 
-  void clearDrafts() => _write('drafts.json', const <Object>[]);
+  void clearDrafts() {
+    _write('drafts.json', const <Object>[], flush: true);
+    _pruneOrphanDraftImages();
+  }
+
+  void _pruneOrphanDraftImages() {
+    final dir = _draftImagesDir();
+    _enqueueDiskOp('drafts.json', () async {
+      if (!await dir.exists()) return;
+      // 执行时再读取最新草稿表，避免用排队时的旧快照误删后续草稿写入的图片。
+      final keep = <String>{};
+      for (final o in _readArray('drafts.json')) {
+        final raw = o['images'];
+        if (raw is! List) continue;
+        for (final item in raw) {
+          final s = item?.toString().trim() ?? '';
+          if (s.isNotEmpty) keep.add(p.normalize(s));
+        }
+      }
+      await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        if (!keep.contains(p.normalize(entity.path))) {
+          try {
+            await entity.delete();
+          } on Object {
+            // 清理孤立草稿图片失败不影响主流程。
+          }
+        }
+      }
+    });
+  }
+
+  static bool _sameStringList(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
 
   // ---- 浏览历史 ----
 
@@ -500,7 +701,7 @@ class Store {
       if (o['id']?.toString() == status.id) continue;
       out.add(o);
     }
-    _write('favorites.json', out);
+    _write('favorites.json', out, flush: true);
   }
 
   /// 批量合并收藏。在线收藏夹一页二十来条，逐条走 [addFavorite] 会每一条都重写一次
@@ -521,7 +722,7 @@ class Store {
       if (out.length >= 500) break;
       out.add(o);
     }
-    _write('favorites.json', out);
+    _write('favorites.json', out, flush: true);
   }
 
   void removeFavorite(String id) {
@@ -529,7 +730,7 @@ class Store {
     _write('favorites.json', [
       for (final o in _readArray('favorites.json'))
         if (o['id']?.toString() != id) o,
-    ]);
+    ], flush: true);
   }
 
   bool toggleFavorite(Status status) {

@@ -59,9 +59,11 @@ class _RepliesPageState extends State<RepliesPage> {
       }
     });
     try {
+      final prevMax = _maxId;
       final page = await context.read<Repo>().commentReplies(
         widget.comment.id,
-        maxId: more ? _maxId : null,
+        uid: widget.authorId,
+        maxId: more ? prevMax : null,
         maxIdType: _maxIdType,
       );
       if (!mounted) return;
@@ -78,11 +80,12 @@ class _RepliesPageState extends State<RepliesPage> {
         }
         _maxId = page.maxId;
         _maxIdType = page.maxIdType;
-        _total = page.nextPage;
+        if (page.nextPage > 0) _total = page.nextPage;
         _atEnd =
             page.items.isEmpty ||
             _dryMore >= 2 ||
-            (page.maxId.isEmpty && page.items.length < 10);
+            page.maxId.isEmpty ||
+            (more && page.maxId == prevMax);
         _loading = false;
         _loadingMore = false;
       });

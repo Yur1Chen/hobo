@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
@@ -14,9 +16,18 @@ import '../widgets/glyphs.dart';
 
 /// 发布微博：文字 + 最多 9 张图 + 可见范围，退出时存草稿。
 class ComposePage extends StatefulWidget {
-  const ComposePage({super.key, this.initialText = ''});
+  const ComposePage({
+    super.key,
+    this.initialText = '',
+    this.initialImages = const [],
+    this.draftTime,
+  });
 
   final String initialText;
+  final List<String> initialImages;
+
+  /// 来源草稿的时间戳标识：只有从草稿箱打开时非空，发布成功后按此精确删除原草稿。
+  final int? draftTime;
 
   @override
   State<ComposePage> createState() => _ComposePageState();
@@ -28,6 +39,8 @@ class _ComposePageState extends State<ComposePage> {
   );
   final List<XFile> _images = [];
   final List<Uint8List> _previews = [];
+  final List<String> _loadedInitialPaths = [];
+  Future<void>? _restoreFuture;
   WeiboVisibility _visibility = WeiboVisibility.public;
   bool _publishing = false;
 
@@ -35,6 +48,52 @@ class _ComposePageState extends State<ComposePage> {
   void initState() {
     super.initState();
     _text.addListener(() => setState(() {}));
+    if (widget.initialImages.isNotEmpty) {
+      final restore = _restoreDraftImages();
+      _restoreFuture = restore;
+      unawaited(restore);
+    }
+  }
+
+  Future<void> _restoreDraftImages() async {
+    var missing = 0;
+    for (final path in widget.initialImages) {
+      if (_images.length >= 9) break;
+      final file = File(path);
+      if (!file.existsSync()) {
+        missing++;
+        continue;
+      }
+      try {
+        final bytes = await file.readAsBytes();
+        if (bytes.isEmpty) {
+          missing++;
+          continue;
+        }
+        _images.add(XFile(path, mimeType: _mimeOfPath(path)));
+        _previews.add(bytes);
+        _loadedInitialPaths.add(path);
+      } on Object {
+        missing++;
+      }
+    }
+    if (!mounted) return;
+    setState(() {});
+    if (missing > 0) {
+      showHoboToast(
+        context,
+        '有 $missing 张草稿图片已失效，已自动跳过',
+        level: BannerLevel.warning,
+      );
+    }
+  }
+
+  static String _mimeOfPath(String path) {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    return 'image/jpeg';
   }
 
   @override
@@ -66,6 +125,11 @@ class _ComposePageState extends State<ComposePage> {
   }
 
   Future<void> _publish() async {
+    final restore = _restoreFuture;
+    if (restore != null) {
+      await restore;
+      if (!mounted) return;
+    }
     final text = _text.text.trim();
     if (text.isEmpty && _images.isEmpty) {
       showHoboToast(context, '写点什么再发吧');
@@ -99,7 +163,9 @@ class _ComposePageState extends State<ComposePage> {
         visible: _visibility.code,
       );
       if (!mounted) return;
-      context.read<Store>().removeDraft(0);
+      if (widget.draftTime != null) {
+        context.read<Store>().removeDraft(widget.draftTime!);
+      }
       Navigator.of(context).pop(true);
       showHoboToast(context, '已发布');
     } on Object catch (e) {
@@ -110,19 +176,71 @@ class _ComposePageState extends State<ComposePage> {
     }
   }
 
+  bool _isUnchangedDraft(String text) {
+    if (widget.draftTime == null) return false;
+    if (text != widget.initialText.trim()) return false;
+    if (_images.length != _loadedInitialPaths.length) return false;
+    for (var i = 0; i < _images.length; i++) {
+      if (_images[i].path != _loadedInitialPaths[i]) return false;
+    }
+    return true;
+  }
+
   Future<bool> _onBack() async {
+    final restore = _restoreFuture;
+    if (restore != null) {
+      await restore;
+      if (!mounted) return false;
+    }
     final text = _text.text.trim();
     if (text.isEmpty && _images.isEmpty) return true;
+    if (_isUnchangedDraft(text)) return true;
     final keep = await showHoboConfirm(
       context,
       title: '保存草稿？',
-      message: '没有发布的内容可以存进草稿箱',
+      message: _images.isEmpty
+          ? '没有发布的内容可以存进草稿箱'
+          : '未发布的文字和 ${_images.length} 张图片都会存进草稿箱',
       confirmText: '存草稿',
       cancelText: '不保存',
     );
-    if (keep == true) {
-      context.read<Store>().addDraft(text);
-      if (mounted) showHoboToast(context, '已存为草稿');
+    if (keep == true && mounted) {
+      final store = context.read<Store>();
+      List<String> savedPaths = const [];
+      if (_images.isNotEmpty) {
+        try {
+          savedPaths = await store.persistDraftImages([
+            for (var i = 0; i < _images.length; i++)
+              (
+                bytes: _previews[i],
+                sourcePath: _images[i].path,
+                mime: _images[i].mimeType ?? _mimeOfPath(_images[i].path),
+              ),
+          ]);
+        } on Object catch (e) {
+          if (mounted) {
+            showHoboToast(
+              context,
+              '保存草稿图片失败：$e',
+              level: BannerLevel.error,
+            );
+          }
+          // 图片没保存成功时不能继续覆盖原草稿或丢掉图片，留在发布页让用户重试/放弃。
+          return false;
+        }
+      }
+      final saved = store.addDraft(
+        text,
+        images: savedPaths,
+        replaceTime: widget.draftTime,
+      );
+      if (mounted) {
+        if (!saved) {
+          showHoboToast(context, '草稿为空，未保存', level: BannerLevel.warning);
+          return false;
+        }
+        showHoboToast(context, '已存为草稿');
+      }
     }
     return true;
   }
@@ -133,15 +251,15 @@ class _ComposePageState extends State<ComposePage> {
       canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
-        await _onBack();
-        if (mounted) Navigator.of(context).pop();
+        final leave = await _onBack();
+        if (mounted && leave) Navigator.of(context).pop();
       },
       child: HoboPage(
         title: '发微博',
         leading: HoboBackButton(
           onPressed: () async {
-            await _onBack();
-            if (mounted) Navigator.of(context).pop();
+            final leave = await _onBack();
+            if (mounted && leave) Navigator.of(context).pop();
           },
         ),
         actions: [
