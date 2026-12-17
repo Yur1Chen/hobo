@@ -12,18 +12,23 @@ import '../data/repo.dart';
 import '../data/store.dart';
 import '../data/super_topic_id.dart';
 import 'nav.dart';
+import 'pages/appearance_settings_page.dart';
+import 'pages/browse_settings_page.dart';
 import 'pages/chat_page.dart' as chat;
 import 'pages/compose_page.dart';
+import 'pages/data_settings_page.dart';
 import 'pages/detail_page.dart';
 import 'pages/dock_glass_settings_page.dart';
 import 'pages/edit_history_page.dart';
 import 'pages/font_settings_page.dart';
 import 'pages/image_viewer_page.dart';
+import 'pages/interaction_settings_page.dart';
 import 'pages/library_pages.dart';
 import 'pages/login_page.dart';
 import 'pages/messages_page.dart';
 import 'pages/nearby_page.dart';
 import 'pages/notice_center_page.dart';
+import 'pages/notification_settings_page.dart';
 import 'pages/profile_page.dart';
 import 'pages/relations_page.dart';
 import 'pages/replies_page.dart';
@@ -194,6 +199,26 @@ Future<bool?> openCompose(
 
 void openSettings(BuildContext context) {
   pushPage(context, SettingsPage());
+}
+
+void openAppearanceSettings(BuildContext context) {
+  pushPage(context, const AppearanceSettingsPage());
+}
+
+void openBrowseSettings(BuildContext context) {
+  pushPage(context, const BrowseSettingsPage());
+}
+
+void openInteractionSettings(BuildContext context) {
+  pushPage(context, const InteractionSettingsPage());
+}
+
+void openNotificationSettings(BuildContext context) {
+  pushPage(context, const NotificationSettingsPage());
+}
+
+void openDataSettings(BuildContext context) {
+  pushPage(context, const DataSettingsPage());
 }
 
 void openNoticeCenter(BuildContext context) {

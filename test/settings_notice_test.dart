@@ -11,6 +11,7 @@ import 'package:hobo/data/store.dart';
 import 'package:hobo/ui/chrome.dart';
 import 'package:hobo/ui/localizations.dart';
 import 'package:hobo/ui/pages/notice_center_page.dart';
+import 'package:hobo/ui/pages/notification_settings_page.dart';
 import 'package:hobo/ui/pages/settings_page.dart';
 import 'package:hobo/ui/theme.dart';
 import 'package:hobo/ui/widgets/common.dart';
@@ -65,7 +66,7 @@ void main() {
     if (tmp.existsSync()) tmp.deleteSync(recursive: true);
   });
 
-  testWidgets('设置里有通知分组：四个开关 + 通知中心入口', (tester) async {
+  testWidgets('设置首页的通知入口带未读数，通知页有四个开关与通知中心入口', (tester) async {
     // 先拉一次，拿到 1 条评论未读，入口那行才有「条未读」。
     await center.refresh(announce: false);
 
@@ -95,6 +96,16 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // 首页只露出分类入口，通知分类行上带未读数。
+    expect(find.text('1 条未读'), findsOneWidget);
+    final homeEntry = tester.widget<HoboRow>(
+      find.ancestor(of: find.text('通知'), matching: find.byType(HoboRow)).first,
+    );
+    expect(homeEntry.onPressed, isNotNull);
+    homeEntry.onPressed!();
+    await tester.pumpAndSettle();
+    expect(find.byType(NotificationSettingsPage), findsOneWidget);
+
     // 滚到这一组的最后一行，整组就都落在屏幕中间了（贴着顶栏会点不到）。
     final scrollable = find.byType(Scrollable).first;
     await tester.scrollUntilVisible(
@@ -111,10 +122,7 @@ void main() {
     // 入口那一行挂在浮动顶栏下面，直接触发它的回调，验证入口接的是通知中心。
     final entry = tester.widget<HoboRow>(
       find
-          .ancestor(
-            of: find.text('通知中心'),
-            matching: find.byType(HoboRow),
-          )
+          .ancestor(of: find.text('通知中心'), matching: find.byType(HoboRow))
           .first,
     );
     expect(entry.onPressed, isNotNull);
