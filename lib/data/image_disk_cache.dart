@@ -60,12 +60,13 @@ abstract final class ImageDiskCache {
   static String _fileName(String url) =>
       sha256.convert(utf8.encode(url)).toString();
 
-  /// 快速同步检查指定 URL 是否已命中本地磁盘缓存（用于卡片导出零网络耗时挑高清图）。
+  /// 快速同步检查指定 URL 是否已命中本地磁盘缓存（用于卡片导出挑高清图）。
   static bool isCachedSync(String url) {
     final dir = _dir;
     if (dir == null || url.isEmpty) return false;
     try {
-      return File(p.join(dir.path, _fileName(url))).existsSync();
+      final stat = File(p.join(dir.path, _fileName(url))).statSync();
+      return stat.type == FileSystemEntityType.file && stat.size > 0;
     } on Object {
       return false;
     }

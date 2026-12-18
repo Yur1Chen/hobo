@@ -9,12 +9,14 @@ void main() {
     required ValueSetter<BuildContext> onContext,
     required VoidCallback onBackTap,
     required VoidCallback onRightTap,
+    bool stackedBanners = false,
   }) {
     return PrismApp(
       theme: hoboTheme(brightness: Brightness.light, accentArgb: 0),
       localizationsDelegates: HoboUiLocalizations.delegates,
       supportedLocales: const [Locale('zh', 'CN')],
       locale: const Locale('zh', 'CN'),
+      stackedBanners: stackedBanners,
       builder: (context, inner) => ViewScope(
         size: MediaQuery.sizeOf(context),
         isMobile: true,
@@ -137,6 +139,80 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('top-right-btn')));
     expect(backTapped, 1);
     expect(rightTapped, 1);
+
+    await tester.pump(const Duration(seconds: 7));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('窄屏下长提示横幅回退到最小可用宽度 180 并居中', (tester) async {
+    tester.view.physicalSize = const Size(260, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    late BuildContext hostContext;
+    await tester.pumpWidget(
+      buildHost(
+        onContext: (ctx) => hostContext = ctx,
+        onBackTap: () {},
+        onRightTap: () {},
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    const longText = '保存卡片失败：这是一条非常长的错误提示文案，用于验证窄屏下仍保持最小可用宽度并居中';
+    BannerHost.maybeOf(hostContext)!.show(longText, level: BannerLevel.error);
+    await tester.pump(const Duration(milliseconds: 500));
+
+    final surfaceFinder = find.ancestor(
+      of: find.text(longText),
+      matching: find.byType(Surface),
+    );
+    expect(surfaceFinder, findsOneWidget);
+    final rect = tester.getRect(surfaceFinder);
+    expect(rect.width, closeTo(180, 0.1));
+    expect(rect.center.dx, closeTo(130, 0.5));
+
+    await tester.pump(const Duration(seconds: 7));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('stacked 横幅按内容收缩居中，短提示与长文案各自不超过最大宽度', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    late BuildContext hostContext;
+    await tester.pumpWidget(
+      buildHost(
+        onContext: (ctx) => hostContext = ctx,
+        onBackTap: () {},
+        onRightTap: () {},
+        stackedBanners: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    const longText = '保存卡片失败：这是一条非常长的错误提示文案，用于验证多条横幅堆叠时仍各自收缩居中';
+    final host = BannerHost.maybeOf(hostContext)!;
+    host.show('已复制');
+    host.show(longText, level: BannerLevel.error);
+    await tester.pump(const Duration(milliseconds: 500));
+
+    Rect surfaceRectOf(String text) {
+      final finder = find.ancestor(
+        of: find.text(text),
+        matching: find.byType(Surface),
+      );
+      expect(finder, findsOneWidget);
+      return tester.getRect(finder);
+    }
+
+    final shortRect = surfaceRectOf('已复制');
+    expect(shortRect.width, lessThan(200));
+    expect(shortRect.center.dx, closeTo(195, 0.5));
+    final longRect = surfaceRectOf(longText);
+    expect(longRect.width, closeTo(262, 0.5));
+    expect(longRect.center.dx, closeTo(195, 0.5));
 
     await tester.pump(const Duration(seconds: 7));
     await tester.pumpAndSettle();

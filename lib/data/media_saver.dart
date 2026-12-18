@@ -138,7 +138,7 @@ class MediaSaver {
     return saved ?? '';
   }
 
-  /// 直接将原始 RGBA8888 像素交由原生端硬件加速编码为高画质 JPEG 并保存到系统相册。
+  /// 直接将原始 RGBA8888 像素交由原生端编码为高画质 JPEG 并保存到系统相册。
   static Future<String> saveRgbaImage(
     Uint8List rgba, {
     required int width,

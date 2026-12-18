@@ -529,7 +529,6 @@ Future<void> handleLink(
 Future<void> showStatusActions(
   BuildContext context,
   Status status, {
-  bool detail = false,
   VoidCallback? onDeleted,
   ValueChanged<bool>? onFavoriteChanged,
 }) async {
@@ -543,15 +542,15 @@ Future<void> showStatusActions(
   final actions = <(String, VoidCallback)>[
     (
       '复制卡片图片',
-      () => unawaited(copyStatusCardImage(context, status, detail: detail)),
+      () => unawaited(copyStatusCardImage(context, status)),
     ),
     (
       '分享卡片图片',
-      () => unawaited(shareStatusCardImage(context, status, detail: detail)),
+      () => unawaited(shareStatusCardImage(context, status)),
     ),
     (
       '保存卡片到相册',
-      () => unawaited(saveStatusCardImage(context, status, detail: detail)),
+      () => unawaited(saveStatusCardImage(context, status)),
     ),
     (
       favorited ? '取消收藏' : '收藏',

@@ -19,7 +19,7 @@ class CardSharer {
     return ok ?? false;
   }
 
-  /// 将原始 RGBA8888 像素交由原生端硬件加速编码为高画质 JPEG 并写入系统剪贴板。
+  /// 将原始 RGBA8888 像素交由原生端编码为高画质 JPEG 并写入系统剪贴板。
   static Future<bool> copyRgbaImage(
     Uint8List rgba, {
     required int width,
@@ -53,7 +53,7 @@ class CardSharer {
     return ok ?? false;
   }
 
-  /// 将原始 RGBA8888 像素交由原生端硬件加速编码为高画质 JPEG 并唤起系统分享面板。
+  /// 将原始 RGBA8888 像素交由原生端编码为高画质 JPEG 并唤起系统分享面板。
   static Future<bool> shareRgbaImage(
     Uint8List rgba, {
     required int width,

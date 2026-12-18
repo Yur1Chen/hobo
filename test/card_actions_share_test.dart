@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -74,10 +75,11 @@ void main() {
       expect(computeCardCapturePixelRatio(600, 0), closeTo(3.5, 1e-6));
       expect(computeCardCapturePixelRatio(600, 4.0), closeTo(4.0, 1e-6));
       expect(computeCardCapturePixelRatio(600, 5.0), closeTo(4.0, 1e-6));
-      // 逻辑高 3000px、DPR 3.0 → 按 3.5 倍会到 10500px > 8192px，应降到 8192 / 3000。
+      // 逻辑高 3000px、DPR 3.0：先被 8192px 单边上限降到 8192 / 3000，
+      // 再由 8MP 总像素预算约束到 sqrt(8000000 / (380 * 3000))。
       expect(
         computeCardCapturePixelRatio(3000, 3.0),
-        closeTo(8192 / 3000, 1e-6),
+        closeTo(math.sqrt(8000000 / (380 * 3000)), 1e-6),
       );
       // 超长详情卡片按 8192px 单边上限缩放。
       expect(
@@ -89,10 +91,10 @@ void main() {
         computeCardCapturePixelRatio(40000, 3.0),
         closeTo(0.25, 1e-6),
       );
-      // 大尺寸卡片受 16MP 总像素预算约束：sqrt(16000000 / 4000000) = 2.0。
+      // 大尺寸卡片受 8MP 总像素预算约束：sqrt(8000000 / 4000000) = sqrt(2)。
       expect(
         computeCardCapturePixelRatio(2000, 4.0, logicalWidth: 2000),
-        closeTo(2.0, 1e-6),
+        closeTo(math.sqrt(2), 1e-6),
       );
     });
   });
@@ -337,15 +339,15 @@ void main() {
       await tester.runAsync(() async {
         await _pumpCardAction(
           tester,
-          copyStatusCardImage(hostContext, status, detail: false),
+          copyStatusCardImage(hostContext, status),
         );
         await _pumpCardAction(
           tester,
-          shareStatusCardImage(hostContext, status, detail: false),
+          shareStatusCardImage(hostContext, status),
         );
         await _pumpCardAction(
           tester,
-          saveStatusCardImage(hostContext, status, detail: false),
+          saveStatusCardImage(hostContext, status),
         );
       });
 
@@ -445,15 +447,15 @@ void main() {
       await tester.runAsync(() async {
         await _pumpCardAction(
           tester,
-          copyStatusCardImage(hostContext, status, detail: false),
+          copyStatusCardImage(hostContext, status),
         );
         await _pumpCardAction(
           tester,
-          shareStatusCardImage(hostContext, status, detail: false),
+          shareStatusCardImage(hostContext, status),
         );
         await _pumpCardAction(
           tester,
-          saveStatusCardImage(hostContext, status, detail: false),
+          saveStatusCardImage(hostContext, status),
         );
       });
 
@@ -487,6 +489,63 @@ void main() {
       expect(saveBytes.length, greaterThan(8));
       expect(saveBytes.sublist(0, 4), [0x89, 0x50, 0x4E, 0x47]);
       expect(saveArgs['name'] as String, endsWith('.png'));
+    });
+
+    testWidgets('快照卡片不显示转发链展开按钮与媒体折叠角标', (tester) async {
+      const original = Status(
+        id: '88010',
+        mid: '88010',
+        textHtml: '被转发的原博内容',
+        createdAt: '',
+        source: '',
+        user: User(id: 'u10', name: '原博主'),
+      );
+      final status = Status(
+        id: '88011',
+        mid: '88011',
+        textHtml:
+            '转发理由//<a href="/n/甲">@甲</a>:短评论//<a href="/n/乙">@乙</a>:第二层评论',
+        createdAt: '',
+        source: '',
+        user: const User(id: 'u11', name: '转发博主'),
+        retweeted: original,
+        media: [
+          for (var i = 0; i < 10; i++)
+            const StatusMedia.pic(Pic(thumb: '', large: '')),
+        ],
+      );
+
+      await tester.pumpWidget(
+        wrapHost(
+          SingleChildScrollView(
+            child: StatusCard(
+              status: status,
+              showActions: false,
+              detail: false,
+              snapshot: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('展开其余'), findsNothing);
+      expect(find.text('+1'), findsNothing);
+
+      // 普通列表态保留折叠入口，确认上述隐藏只发生在快照模式。
+      await tester.pumpWidget(
+        wrapHost(
+          SingleChildScrollView(
+            child: StatusCard(
+              status: status,
+              showActions: false,
+              detail: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('展开其余'), findsOneWidget);
+      expect(find.text('+1'), findsOneWidget);
     });
   });
 }

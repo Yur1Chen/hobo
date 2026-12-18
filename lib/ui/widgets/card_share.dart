@@ -16,7 +16,7 @@ import 'status_card.dart';
 
 /// 根据卡片逻辑尺寸与设备像素比计算高清且安全的截图倍率：
 /// - 默认保底 3.5x（至多 4.0x），让导出卡片的文字与配图在主流高分屏与社交软件二次压缩后仍保持锐利；
-/// - 超长卡片按单边像素上限（默认 8192px）与总像素预算（默认 16MP）自动降档，防止超出 GPU 纹理上限或 OOM。
+/// - 超长卡片按单边像素上限（默认 8192px）与总像素预算（默认 8MP）自动降档，防止超出 GPU 纹理上限或 OOM。
 double computeCardCapturePixelRatio(
   double logicalHeight,
   double devicePixelRatio, {
@@ -24,7 +24,7 @@ double computeCardCapturePixelRatio(
   double targetPixelRatio = 3.5,
   double maxPixelRatio = 4.0,
   double maxOutputPixels = 8192.0,
-  double maxTotalPixels = 16000000.0,
+  double maxTotalPixels = 8000000.0,
   double minPixelRatio = 0.25,
 }) {
   final raw = (devicePixelRatio.isFinite && devicePixelRatio > 0)
@@ -109,7 +109,7 @@ Future<bool> _precacheImagesInBoundary(GlobalKey boundaryKey) async {
   if (pending.isEmpty) return false;
   try {
     await Future.wait(pending).timeout(
-      const Duration(milliseconds: 2500),
+      const Duration(seconds: 4),
       onTimeout: () => const <void>[],
     );
   } on Object {
@@ -160,7 +160,7 @@ Future<ui.Image> _captureBoundaryImage(
       logicalWidth: size.width,
       maxPixelRatio: 3.0,
       maxOutputPixels: 4096.0,
-      maxTotalPixels: 8000000.0,
+      maxTotalPixels: 4000000.0,
     );
     if (fallbackRatio >= ratio - 1e-4) rethrow;
     return boundary.toImage(pixelRatio: fallbackRatio);
@@ -179,44 +179,45 @@ Future<_CapturedCard> _captureStatusCard(
       (cardWidth != null && cardWidth.isFinite && cardWidth > 0)
       ? cardWidth
       : mq.size.width.clamp(320.0, 420.0).toDouble();
-  final previewRatio = computeCardCapturePixelRatio(
-    0,
-    dpr,
-    logicalWidth: resolvedCardWidth,
-  );
   final boundaryKey = GlobalKey();
+  final ratioNotifier = ValueNotifier<double>(1.0);
 
   // 统一信息流与详情页导出样式：无灰色外衬底，贴边纯净卡片 + 永久精确时间头 + 右上角矢量标识。
   final entry = OverlayEntry(
     builder: (overlayContext) {
-      return Positioned(
-        left: -10000,
-        top: 0,
-        width: resolvedCardWidth,
-        child: IgnorePointer(
-          child: MediaQuery(
-            data: mq.copyWith(devicePixelRatio: previewRatio),
-            child: HeroMode(
-              enabled: false,
-              child: CardSnapshotScope(
-                pixelRatio: previewRatio,
-                child: SurfaceScope(
-                  level: SurfaceLevel.page,
-                  child: RepaintBoundary(
-                    key: boundaryKey,
-                    child: StatusCard(
-                      status: status,
-                      showActions: false,
-                      detail: true,
-                      frameless: true,
-                      snapshot: true,
+      return ValueListenableBuilder<double>(
+        valueListenable: ratioNotifier,
+        builder: (_, renderRatio, _) {
+          return Positioned(
+            left: -10000,
+            top: 0,
+            width: resolvedCardWidth,
+            child: IgnorePointer(
+              child: MediaQuery(
+                data: mq.copyWith(devicePixelRatio: renderRatio),
+                child: HeroMode(
+                  enabled: false,
+                  child: CardSnapshotScope(
+                    pixelRatio: renderRatio,
+                    child: SurfaceScope(
+                      level: SurfaceLevel.page,
+                      child: RepaintBoundary(
+                        key: boundaryKey,
+                        child: StatusCard(
+                          status: status,
+                          showActions: false,
+                          detail: true,
+                          frameless: true,
+                          snapshot: true,
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-        ),
+          );
+        },
       );
     },
   );
@@ -224,16 +225,26 @@ Future<_CapturedCard> _captureStatusCard(
   overlay.insert(entry);
   try {
     await _nextFrame();
-    final loadedAsync = await _precacheImagesInBoundary(boundaryKey);
-    if (loadedAsync) {
-      await _nextFrame();
-    }
-
     final boundary =
         boundaryKey.currentContext?.findRenderObject()
             as RenderRepaintBoundary?;
     if (boundary == null || !boundary.hasSize) {
       throw StateError('卡片渲染失败');
+    }
+    // 首帧只负责测量卡片逻辑尺寸；确认实际截图倍率后再重绘并按该倍率预加载配图，
+    // 避免超长卡片仍按 3.5~4x 解码配图而白耗显存。
+    final targetRatio = computeCardCapturePixelRatio(
+      boundary.size.height,
+      dpr,
+      logicalWidth: boundary.size.width,
+    );
+    if ((ratioNotifier.value - targetRatio).abs() > 1e-4) {
+      ratioNotifier.value = targetRatio;
+      await _nextFrame();
+    }
+    final loadedAsync = await _precacheImagesInBoundary(boundaryKey);
+    if (loadedAsync) {
+      await _nextFrame();
     }
     for (var i = 0; i < 3 && boundary.debugNeedsPaint; i++) {
       await _nextFrame();
@@ -245,7 +256,7 @@ Future<_CapturedCard> _captureStatusCard(
         throw StateError('卡片渲染尺寸无效');
       }
       // 直接读取未压缩 RGBA8888 像素，避开 Dart/Skia 慢速 CPU PNG 压缩；
-      // 交由原生层 NEON JPEG 编码可提速 10-30 倍。
+      // 交由原生层 JPEG 编码，避免在 Dart 侧做 PNG 压缩。
       final rawData = await image.toByteData(
         format: ui.ImageByteFormat.rawRgba,
       );
@@ -266,16 +277,16 @@ Future<_CapturedCard> _captureStatusCard(
   } finally {
     entry.remove();
     entry.dispose();
+    ratioNotifier.dispose();
   }
 }
 
 /// 将微博卡片按当前主题与字号离屏渲染为纯净高清 PNG 字节（无灰色外衬底、无底部操作栏）。
 ///
-/// [detail] 参数保留以兼容既有调用；导出卡片已统一采用完整元数据头部与展开排版。
+/// 导出卡片统一采用完整元数据头部与展开排版，不再区分信息流折叠态。
 Future<Uint8List> renderStatusCardPng(
   BuildContext context,
   Status status, {
-  bool detail = false,
   double? cardWidth,
 }) async {
   final card = await _captureStatusCard(context, status, cardWidth: cardWidth);
@@ -309,7 +320,6 @@ void _showCardBanner(
 Future<void> _runCardShareAction(
   BuildContext context,
   Status status, {
-  required bool detail,
   required String actionErrorPrefix,
   required Future<void> Function(
     _CapturedCard card,
@@ -364,15 +374,10 @@ Future<void> _runCardShareAction(
   }
 }
 
-Future<void> copyStatusCardImage(
-  BuildContext context,
-  Status status, {
-  bool detail = false,
-}) {
+Future<void> copyStatusCardImage(BuildContext context, Status status) {
   return _runCardShareAction(
     context,
     status,
-    detail: detail,
     actionErrorPrefix: '复制卡片失败',
     onCaptured: (card, fileStem, banner) async {
       bool ok;
@@ -398,15 +403,10 @@ Future<void> copyStatusCardImage(
   );
 }
 
-Future<void> shareStatusCardImage(
-  BuildContext context,
-  Status status, {
-  bool detail = false,
-}) {
+Future<void> shareStatusCardImage(BuildContext context, Status status) {
   return _runCardShareAction(
     context,
     status,
-    detail: detail,
     actionErrorPrefix: '分享卡片失败',
     onCaptured: (card, fileStem, banner) async {
       bool ok;
@@ -430,15 +430,10 @@ Future<void> shareStatusCardImage(
   );
 }
 
-Future<void> saveStatusCardImage(
-  BuildContext context,
-  Status status, {
-  bool detail = false,
-}) {
+Future<void> saveStatusCardImage(BuildContext context, Status status) {
   return _runCardShareAction(
     context,
     status,
-    detail: detail,
     actionErrorPrefix: '保存卡片失败',
     onCaptured: (card, fileStem, banner) async {
       try {

@@ -806,7 +806,6 @@ class _DetailPageState extends State<DetailPage> {
               onPressed: () => showStatusActions(
                 context,
                 status,
-                detail: true,
                 onFavoriteChanged: (fav) {
                   if (!mounted) return;
                   setState(() {

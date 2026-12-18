@@ -931,15 +931,19 @@ class MainActivity : FlutterActivity() {
     private fun saveToGallery(result: MethodChannel.Result, write: () -> String) {
         withStoragePermission(
             onGranted = {
-                mediaExecutor.execute {
-                    try {
-                        val uri = write()
-                        runOnUiThread { result.success(uri) }
-                    } catch (t: Throwable) {
-                        runOnUiThread {
-                            result.error("save_failed", t.message ?: "保存失败", null)
+                try {
+                    mediaExecutor.execute {
+                        try {
+                            val uri = write()
+                            runOnUiThread { result.success(uri) }
+                        } catch (t: Throwable) {
+                            runOnUiThread {
+                                result.error("save_failed", t.message ?: "保存失败", null)
+                            }
                         }
                     }
+                } catch (t: Throwable) {
+                    result.error("save_failed", t.message ?: "页面已关闭", null)
                 }
             },
             onDenied = { message -> result.error("save_failed", message, null) },

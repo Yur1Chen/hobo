@@ -305,7 +305,7 @@ class StatusCard extends StatelessWidget {
           heroScope: status.id.isNotEmpty
               ? '${detail ? 'd' : 's'}:${status.id}'
               : null,
-          collapseOverflow: !detail,
+          collapseOverflow: !detail && !snapshot,
           onImage: onImage,
           onLongPressImage: onLongPressImage,
           onVideo: onVideo,
@@ -364,7 +364,7 @@ class StatusCard extends StatelessWidget {
               promoted: promoteOrigin,
               detail: detail,
               snapshot: snapshot,
-              collapseOverflow: !detail,
+              collapseOverflow: !detail && !snapshot,
               autoLoadFullText: !snapshot,
               showFullTextAction: !snapshot,
               onFullTextLoaded: onQuotedFullTextLoaded,
@@ -1173,6 +1173,7 @@ class _RetweetChainSectionState extends State<_RetweetChainSection> {
           chain: chain,
           initiallyExpanded: widget.detail,
           detail: widget.detail,
+          snapshot: widget.snapshot,
           previewTruncated: widget.previewTruncated,
           appendEllipsis:
               widget.previewTruncated &&
@@ -1214,6 +1215,7 @@ class _RepostChainBlock extends StatefulWidget {
     required this.chain,
     this.initiallyExpanded = false,
     this.detail = false,
+    this.snapshot = false,
     this.previewTruncated = false,
     this.appendEllipsis = false,
     this.onOverflowChanged,
@@ -1224,6 +1226,7 @@ class _RepostChainBlock extends StatefulWidget {
   final ParsedRepostChain chain;
   final bool initiallyExpanded;
   final bool detail;
+  final bool snapshot;
   final bool previewTruncated;
   final bool appendEllipsis;
   final ValueChanged<bool>? onOverflowChanged;
@@ -1261,6 +1264,7 @@ class _RepostChainBlockState extends State<_RepostChainBlock> {
     if (oldWidget.chain != widget.chain ||
         oldWidget.initiallyExpanded != widget.initiallyExpanded ||
         oldWidget.detail != widget.detail ||
+        oldWidget.snapshot != widget.snapshot ||
         oldWidget.previewTruncated != widget.previewTruncated) {
       _expanded = widget.initiallyExpanded;
       _overflowHops.clear();
@@ -1291,7 +1295,8 @@ class _RepostChainBlockState extends State<_RepostChainBlock> {
         : chain.effectiveHops.take(_defaultVisibleRepostHops).toList();
     final hiddenTotal = chain.hiddenTotalCount(_defaultVisibleRepostHops);
     final hiddenImages = chain.hiddenImageCount(_defaultVisibleRepostHops);
-    final hasCollapsible = !widget.detail && hiddenTotal > 0;
+    final hasCollapsible =
+        !widget.detail && !widget.snapshot && hiddenTotal > 0;
     final enableOverflowCheck =
         !widget.detail &&
         !widget.previewTruncated &&
@@ -1948,14 +1953,10 @@ class _PicTile extends StatelessWidget {
     final isSnapshot = CardSnapshotScope.isSnapshot(context);
     String url;
     if (isSnapshot && pic.large.isNotEmpty) {
-      if (ImageDiskCache.isCachedSync(pic.large)) {
-        url = pic.large;
-      } else {
-        final mid = sizedImageUrl(pic.large, 690);
-        url = ImageDiskCache.isCachedSync(mid)
-            ? mid
-            : (pic.thumb.isNotEmpty ? pic.thumb : pic.large);
-      }
+      // 快照导出优先用已缓存原图；否则选 mw690 中图，避免网格图仍用 360px 缩略图被放大发糊。
+      url = ImageDiskCache.isCachedSync(pic.large)
+          ? pic.large
+          : sizedImageUrl(pic.large, 690);
     } else {
       url = pic.thumb.isNotEmpty ? pic.thumb : pic.large;
     }
