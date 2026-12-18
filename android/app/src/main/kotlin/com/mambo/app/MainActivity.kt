@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.net.ConnectivityManager
@@ -28,8 +29,11 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.FlutterSurfaceView
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.OutputStream
 import java.lang.ref.WeakReference
+import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -60,6 +64,7 @@ class MainActivity : FlutterActivity() {
     private val soundChannelName = "hobo/sound"
     private val storageRequestCode = 0x4d44
     private val shareExecutor = Executors.newSingleThreadExecutor()
+    private val mediaExecutor = Executors.newSingleThreadExecutor()
     private val shareFileSeq = AtomicInteger(0)
 
     /** 形状 → activity-alias 后缀；`.IconRounded` 是 AndroidManifest 里的默认入口。 */
@@ -138,6 +143,7 @@ class MainActivity : FlutterActivity() {
         soundPool = null
         refreshSoundId = 0
         shareExecutor.shutdown()
+        mediaExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -296,6 +302,23 @@ class MainActivity : FlutterActivity() {
                         }
                         saveToGallery(result) { insertImage(bytes, name) }
                     }
+                    "saveRgbaImage" -> {
+                        val rgba = call.argument<ByteArray>("rgba")
+                        val width = call.argument<Int>("width")
+                        val height = call.argument<Int>("height")
+                        val name = call.argument<String>("name") ?: defaultName("jpg")
+                        val quality = call.argument<Int>("quality") ?: 95
+                        if (rgba == null || rgba.isEmpty() ||
+                            width == null || width <= 0 ||
+                            height == null || height <= 0
+                        ) {
+                            result.error("save_failed", "图片内容为空", null)
+                            return@setMethodCallHandler
+                        }
+                        saveToGallery(result) {
+                            insertRgbaImage(rgba, width, height, name, quality)
+                        }
+                    }
                     "saveVideo" -> {
                         val path = call.argument<String>("path").orEmpty()
                         val name = call.argument<String>("name") ?: defaultName("mp4")
@@ -380,6 +403,52 @@ class MainActivity : FlutterActivity() {
                         val text = call.argument<String>("text")
                         shareImageWithSystem(bytes, fileName, text, result)
                     }
+                    "copyRgbaImage" -> {
+                        val rgba = call.argument<ByteArray>("rgba")
+                        val width = call.argument<Int>("width")
+                        val height = call.argument<Int>("height")
+                        if (rgba == null || rgba.isEmpty() ||
+                            width == null || width <= 0 ||
+                            height == null || height <= 0
+                        ) {
+                            result.error("copy_image_failed", "图片内容为空", null)
+                            return@setMethodCallHandler
+                        }
+                        val fileName = call.argument<String>("fileName")
+                        val quality = call.argument<Int>("quality") ?: 95
+                        copyRgbaImageToClipboard(
+                            rgba,
+                            width,
+                            height,
+                            fileName,
+                            quality,
+                            result,
+                        )
+                    }
+                    "shareRgbaImage" -> {
+                        val rgba = call.argument<ByteArray>("rgba")
+                        val width = call.argument<Int>("width")
+                        val height = call.argument<Int>("height")
+                        if (rgba == null || rgba.isEmpty() ||
+                            width == null || width <= 0 ||
+                            height == null || height <= 0
+                        ) {
+                            result.error("share_image_failed", "图片内容为空", null)
+                            return@setMethodCallHandler
+                        }
+                        val fileName = call.argument<String>("fileName")
+                        val text = call.argument<String>("text")
+                        val quality = call.argument<Int>("quality") ?: 95
+                        shareRgbaImageWithSystem(
+                            rgba,
+                            width,
+                            height,
+                            fileName,
+                            text,
+                            quality,
+                            result,
+                        )
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -435,6 +504,57 @@ class MainActivity : FlutterActivity() {
                     }
                     replySuccess(true)
                 }
+                scheduleSharedCardsCleanup(file.parentFile, file.name)
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    replyError(t.message ?: "复制图片失败")
+                }
+            }
+        }
+    }
+
+    private fun copyRgbaImageToClipboard(
+        rgba: ByteArray,
+        width: Int,
+        height: Int,
+        fileName: String?,
+        quality: Int,
+        result: MethodChannel.Result,
+    ) {
+        val replied = AtomicBoolean(false)
+        fun replySuccess(value: Boolean) {
+            if (replied.compareAndSet(false, true)) result.success(value)
+        }
+        fun replyError(message: String) {
+            if (replied.compareAndSet(false, true)) {
+                result.error("copy_image_failed", message, null)
+            }
+        }
+        shareExecutor.execute {
+            try {
+                val file = writeSharedRgbaImage(rgba, width, height, fileName, quality)
+                val contentUri = FileProvider.getUriForFile(
+                    this,
+                    "$packageName.share.fileprovider",
+                    file,
+                )
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) {
+                        replyError("页面已关闭")
+                        return@runOnUiThread
+                    }
+                    try {
+                        val clipboard =
+                            getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = ClipData.newUri(contentResolver, "微博卡片", contentUri)
+                        clipboard.setPrimaryClip(clip)
+                    } catch (t: Throwable) {
+                        replyError(t.message ?: "复制图片失败")
+                        return@runOnUiThread
+                    }
+                    replySuccess(true)
+                }
+                scheduleSharedCardsCleanup(file.parentFile, file.name)
             } catch (t: Throwable) {
                 runOnUiThread {
                     replyError(t.message ?: "复制图片失败")
@@ -496,6 +616,71 @@ class MainActivity : FlutterActivity() {
                     }
                     replySuccess(true)
                 }
+                scheduleSharedCardsCleanup(file.parentFile, file.name)
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    replyError(t.message ?: "分享图片失败")
+                }
+            }
+        }
+    }
+
+    private fun shareRgbaImageWithSystem(
+        rgba: ByteArray,
+        width: Int,
+        height: Int,
+        fileName: String?,
+        text: String?,
+        quality: Int,
+        result: MethodChannel.Result,
+    ) {
+        val replied = AtomicBoolean(false)
+        fun replySuccess(value: Boolean) {
+            if (replied.compareAndSet(false, true)) result.success(value)
+        }
+        fun replyError(message: String) {
+            if (replied.compareAndSet(false, true)) {
+                result.error("share_image_failed", message, null)
+            }
+        }
+        shareExecutor.execute {
+            try {
+                val file = writeSharedRgbaImage(rgba, width, height, fileName, quality)
+                val contentUri = FileProvider.getUriForFile(
+                    this,
+                    "$packageName.share.fileprovider",
+                    file,
+                )
+                val mime = mimeOf(file.name)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) {
+                        replyError("页面已关闭")
+                        return@runOnUiThread
+                    }
+                    try {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = mime
+                            putExtra(Intent.EXTRA_STREAM, contentUri)
+                            if (!text.isNullOrBlank()) putExtra(Intent.EXTRA_TEXT, text)
+                            // clipData 让 Android 10+ 分享面板能直接拿到缩略图预览，
+                            // 同时把读权限正确授予目标应用。
+                            clipData = ClipData.newUri(contentResolver, "微博卡片", contentUri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val chooser = Intent.createChooser(sendIntent, "分享微博卡片").apply {
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(chooser)
+                    } catch (e: ActivityNotFoundException) {
+                        replyError("没有可用的分享应用")
+                        return@runOnUiThread
+                    } catch (t: Throwable) {
+                        replyError(t.message ?: "分享图片失败")
+                        return@runOnUiThread
+                    }
+                    replySuccess(true)
+                }
+                scheduleSharedCardsCleanup(file.parentFile, file.name)
             } catch (t: Throwable) {
                 runOnUiThread {
                     replyError(t.message ?: "分享图片失败")
@@ -506,12 +691,33 @@ class MainActivity : FlutterActivity() {
 
     /**
      * 先在暴露目录外写入临时文件再原子改名进入 `cacheDir/shared_cards`，每次分配唯一文件名，
-     * 避免连续分享同一条微博时覆写正在被外部应用读取的 URI；保留最近 20 个及 1 小时内文件。
+     * 避免连续分享同一条微博时覆写正在被外部应用读取的 URI；清理交给后台队列，不阻塞返回。
      */
-    private fun writeSharedImage(bytes: ByteArray, rawName: String?): File {
+    private fun writeSharedImage(bytes: ByteArray, rawName: String?): File =
+        writeSharedFile(rawName, "mambo_card.png") { it.write(bytes) }
+
+    private fun writeSharedRgbaImage(
+        rgba: ByteArray,
+        width: Int,
+        height: Int,
+        rawName: String?,
+        quality: Int,
+    ): File {
+        val sanitized = sanitizeShareName(rawName, "mambo_card.jpg")
+        val stem = sanitized.substringBeforeLast('.', sanitized)
+        return writeSharedFile("$stem.jpg", "mambo_card.jpg") { out ->
+            encodeRgbaToJpeg(rgba, width, height, quality, out)
+        }
+    }
+
+    private fun writeSharedFile(
+        rawName: String?,
+        fallbackName: String,
+        writer: (OutputStream) -> Unit,
+    ): File {
         val now = System.currentTimeMillis()
         val seq = shareFileSeq.incrementAndGet()
-        val sanitized = sanitizeShareName(rawName, "mambo_card.png")
+        val sanitized = sanitizeShareName(rawName, fallbackName)
         val dot = sanitized.lastIndexOf('.')
         val stem = if (dot > 0) sanitized.substring(0, dot) else sanitized
         val ext = if (dot > 0) sanitized.substring(dot) else ".png"
@@ -522,7 +728,7 @@ class MainActivity : FlutterActivity() {
         val tmp = File(cacheDir, ".mambo_share_${now}_$seq.tmp")
         val target = File(dir, uniqueName)
         try {
-            tmp.outputStream().use { it.write(bytes) }
+            tmp.outputStream().use { writer(it) }
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
@@ -531,13 +737,53 @@ class MainActivity : FlutterActivity() {
             if (tmp.exists()) tmp.delete()
             throw t
         }
-        val expireBefore = now - 60L * 60L * 1000L
-        val others = dir.listFiles()
-            ?.filter { it.isFile && it.canonicalPath != target.canonicalPath }
-            ?.sortedByDescending { it.lastModified() }
-            .orEmpty()
-        others.drop(20).filter { it.lastModified() < expireBefore }.forEach { it.delete() }
         return target
+    }
+
+    private fun scheduleSharedCardsCleanup(dir: File?, keepName: String) {
+        if (dir == null) return
+        try {
+            shareExecutor.execute { cleanupSharedCards(dir, keepName) }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun cleanupSharedCards(dir: File, keepName: String) {
+        try {
+            val expireBefore = System.currentTimeMillis() - 60L * 60L * 1000L
+            val others = dir.listFiles()
+                ?.filter { it.isFile && it.name != keepName }
+                ?.sortedByDescending { it.lastModified() }
+                .orEmpty()
+            others.drop(20).filter { it.lastModified() < expireBefore }.forEach { it.delete() }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun encodeRgbaToJpeg(
+        rgba: ByteArray,
+        width: Int,
+        height: Int,
+        quality: Int,
+        out: OutputStream,
+    ) {
+        val expected = width.toLong() * height.toLong() * 4L
+        if (width <= 0 || height <= 0 || rgba.size.toLong() != expected) {
+            error("卡片像素尺寸无效")
+        }
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+            bitmap.setHasAlpha(false)
+            val buffered = BufferedOutputStream(out, 32 * 1024)
+            val clampedQuality = quality.coerceIn(70, 100)
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, clampedQuality, buffered)) {
+                error("编码卡片图片失败")
+            }
+            buffered.flush()
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     /** 去掉路径分隔符与非法字符，空白回退默认名，并补上合法的图片扩展名。 */
@@ -685,7 +931,7 @@ class MainActivity : FlutterActivity() {
     private fun saveToGallery(result: MethodChannel.Result, write: () -> String) {
         withStoragePermission(
             onGranted = {
-                Thread {
+                mediaExecutor.execute {
                     try {
                         val uri = write()
                         runOnUiThread { result.success(uri) }
@@ -694,7 +940,7 @@ class MainActivity : FlutterActivity() {
                             result.error("save_failed", t.message ?: "保存失败", null)
                         }
                     }
-                }.start()
+                }
             },
             onDenied = { message -> result.error("save_failed", message, null) },
         )
@@ -718,9 +964,12 @@ class MainActivity : FlutterActivity() {
 
     private fun insertImage(bytes: ByteArray, name: String): String {
         val resolver = contentResolver
+        val now = System.currentTimeMillis()
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
             put(MediaStore.Images.Media.MIME_TYPE, mimeOf(name))
+            put(MediaStore.Images.Media.DATE_TAKEN, now)
+            put(MediaStore.Images.Media.DATE_MODIFIED, now / 1000)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(
                     MediaStore.Images.Media.RELATIVE_PATH,
@@ -734,6 +983,52 @@ class MainActivity : FlutterActivity() {
         try {
             resolver.openOutputStream(uri)?.use { it.write(bytes) }
                 ?: error("无法写入相册文件")
+        } catch (t: Throwable) {
+            resolver.delete(uri, null, null)
+            throw t
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+        return uri.toString()
+    }
+
+    private fun insertRgbaImage(
+        rgba: ByteArray,
+        width: Int,
+        height: Int,
+        name: String,
+        quality: Int,
+    ): String {
+        val resolver = contentResolver
+        val lowerName = name.lowercase()
+        val finalName = if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg")) {
+            name
+        } else {
+            "$name.jpg"
+        }
+        val now = System.currentTimeMillis()
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, finalName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.DATE_TAKEN, now)
+            put(MediaStore.Images.Media.DATE_MODIFIED, now / 1000)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(
+                    MediaStore.Images.Media.RELATIVE_PATH,
+                    Environment.DIRECTORY_PICTURES + "/Mambo",
+                )
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("无法创建相册文件")
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                encodeRgbaToJpeg(rgba, width, height, quality, out)
+            } ?: error("无法写入相册文件")
         } catch (t: Throwable) {
             resolver.delete(uri, null, null)
             throw t

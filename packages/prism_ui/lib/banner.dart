@@ -20,8 +20,10 @@ const _maxBuffered = 8;
 const _stackedMaxVisible = 3;
 const _bannerGap = 8.0;
 const _bannerInset = 8.0;
-const _bannerMaxWidth = 556.0;
-const _bannerMinHeight = 52.0;
+const _bannerSideClearance = 64.0;
+const _bannerMinUsableWidth = 180.0;
+const _bannerMaxWidth = 340.0;
+const _bannerMinHeight = 40.0;
 const _dropSpring = SpringDescription(mass: 1, stiffness: 256, damping: 27.2);
 const _exitDuration = Duration(milliseconds: 170);
 const _dismissVelocity = 700.0;
@@ -338,10 +340,22 @@ class BannerHostState extends State<BannerHost> {
     );
   }
 
+  static double _resolveMaxBannerWidth(double areaWidth) {
+    final available = (areaWidth - _bannerInset * 2).clamp(
+      0.0,
+      _bannerMaxWidth,
+    );
+    final cleared = areaWidth - _bannerSideClearance * 2;
+    if (cleared >= _bannerMinUsableWidth) {
+      return cleared.clamp(0.0, _bannerMaxWidth);
+    }
+    return math.min(available, _bannerMinUsableWidth);
+  }
+
   @override
   Widget build(BuildContext context) {
     final top = math.max(
-      MediaQuery.viewPaddingOf(context).top + widget.topInset,
+      MediaQuery.viewPaddingOf(context).top + widget.topInset + 4,
       _bannerInset,
     );
     return Stack(
@@ -353,16 +367,13 @@ class BannerHostState extends State<BannerHost> {
             builder: (_, entries, _) => LayoutBuilder(
               builder: (_, constraints) {
                 final areaWidth = constraints.maxWidth;
-                final width = (areaWidth - _bannerInset * 2).clamp(
-                  0.0,
-                  _bannerMaxWidth,
-                );
+                final maxWidth = _resolveMaxBannerWidth(areaWidth);
                 final banners = [
                   for (final entry in entries)
                     _buildBanner(
                       entry,
                       top: top,
-                      width: width,
+                      width: maxWidth,
                       areaWidth: areaWidth,
                     ),
                 ];
@@ -371,11 +382,11 @@ class BannerHostState extends State<BannerHost> {
                       ? [
                           Positioned(
                             top: top,
-                            left: (areaWidth - width) / 2,
-                            width: width,
+                            left: (areaWidth - maxWidth) / 2,
+                            width: maxWidth,
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              crossAxisAlignment: CrossAxisAlignment.center,
                               children: banners,
                             ),
                           ),
@@ -569,6 +580,7 @@ class _BannerState extends State<_Banner> with TickerProviderStateMixin {
           alignment: widget.visible
               ? Alignment.bottomCenter
               : Alignment.topCenter,
+          widthFactor: 1,
           heightFactor: math.max(0, _drop.value),
           child: Transform.translate(
             offset: Offset(0, _drag.value),
@@ -579,11 +591,15 @@ class _BannerState extends State<_Banner> with TickerProviderStateMixin {
           opacity: _fade,
           child: Padding(
             padding: const EdgeInsets.only(bottom: _bannerGap),
-            child: child,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: widget.width),
+              child: child,
+            ),
           ),
         ),
       );
     }
+    final sideInset = math.max((widget.areaWidth - widget.width) / 2, _bannerInset);
     return AnimatedBuilder(
       animation: _motion,
       builder: (_, child) {
@@ -592,11 +608,17 @@ class _BannerState extends State<_Banner> with TickerProviderStateMixin {
         // unknown until layout, to its rest.
         return Positioned(
           top: widget.top * drop + _drag.value,
-          left: (widget.areaWidth - widget.width) / 2,
-          width: widget.width,
+          left: sideInset,
+          right: sideInset,
           child: FractionalTranslation(
             translation: Offset(0, drop - 1),
-            child: child,
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: widget.width),
+                child: child,
+              ),
+            ),
           ),
         );
       },
@@ -618,7 +640,11 @@ class _BannerSurface extends StatelessWidget {
     final fill = level.fillOf(colorScheme);
     final content = ConstrainedBox(
       constraints: const BoxConstraints(minHeight: _bannerMinHeight),
-      child: SurfaceScope(level: surface, child: child),
+      child: Center(
+        widthFactor: 1,
+        heightFactor: 1,
+        child: SurfaceScope(level: surface, child: child),
+      ),
     );
     if (LiquidGlassScope.of(context)) {
       return LiquidGlass(
@@ -652,17 +678,15 @@ class _BannerContent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-      child: Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: Text(
-          message.text,
-          maxLines: 3,
-          style: AppTextStyle.subheadline
-              .of(context, emphasized: true)
-              .copyWith(color: message.level.contentOf(context.colorScheme)),
-          overflow: TextOverflow.ellipsis,
-        ),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+      child: Text(
+        message.text,
+        maxLines: 3,
+        textAlign: TextAlign.center,
+        style: AppTextStyle.subheadline
+            .of(context, emphasized: true)
+            .copyWith(color: message.level.contentOf(context.colorScheme)),
+        overflow: TextOverflow.ellipsis,
       ),
     );
   }

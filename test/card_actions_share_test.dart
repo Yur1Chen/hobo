@@ -68,21 +68,32 @@ void main() {
   }
 
   group('卡片截图倍率保护', () {
-    test('computeCardCapturePixelRatio 正常卡片保留至多 3.0，超长卡片自动降档', () {
-      expect(computeCardCapturePixelRatio(600, 2.5), closeTo(2.5, 1e-6));
-      expect(computeCardCapturePixelRatio(600, 4.0), closeTo(3.0, 1e-6));
-      expect(computeCardCapturePixelRatio(600, 0), closeTo(2.0, 1e-6));
-      // 逻辑高 3000px、DPR 3.0 → 9000px > 4096px，应降到 4096 / 3000 ≈ 1.3653。
+    test('computeCardCapturePixelRatio 默认保底 3.5 并封顶 4.0，超长卡片与面积预算自动降档', () {
+      // 正常卡片：低 DPR 保底 3.5，高 DPR 沿用到 4.0 封顶。
+      expect(computeCardCapturePixelRatio(600, 2.5), closeTo(3.5, 1e-6));
+      expect(computeCardCapturePixelRatio(600, 0), closeTo(3.5, 1e-6));
+      expect(computeCardCapturePixelRatio(600, 4.0), closeTo(4.0, 1e-6));
+      expect(computeCardCapturePixelRatio(600, 5.0), closeTo(4.0, 1e-6));
+      // 逻辑高 3000px、DPR 3.0 → 按 3.5 倍会到 10500px > 8192px，应降到 8192 / 3000。
       expect(
         computeCardCapturePixelRatio(3000, 3.0),
-        closeTo(4096 / 3000, 1e-6),
+        closeTo(8192 / 3000, 1e-6),
       );
-      // 极长详情卡片可按比例缩放到 1.0 以下（最低 0.25）以保护 GPU 纹理上限。
+      // 超长详情卡片按 8192px 单边上限缩放。
       expect(
         computeCardCapturePixelRatio(10000, 3.0),
-        closeTo(4096 / 10000, 1e-6),
+        closeTo(8192 / 10000, 1e-6),
       );
-      expect(computeCardCapturePixelRatio(30000, 3.0), closeTo(0.25, 1e-6));
+      // 极长卡片最低降到 0.25 倍保护 GPU 纹理上限。
+      expect(
+        computeCardCapturePixelRatio(40000, 3.0),
+        closeTo(0.25, 1e-6),
+      );
+      // 大尺寸卡片受 16MP 总像素预算约束：sqrt(16000000 / 4000000) = 2.0。
+      expect(
+        computeCardCapturePixelRatio(2000, 4.0, logicalWidth: 2000),
+        closeTo(2.0, 1e-6),
+      );
     });
   });
 
@@ -186,5 +197,322 @@ void main() {
       // PNG 文件魔数：89 50 4E 47 0D 0A 1A 0A
       expect(png!.sublist(0, 4), [0x89, 0x50, 0x4E, 0x47]);
     });
+
+    testWidgets('导出快照卡片隐藏已编辑标签、露出右上角 Mambo 矢量标识与完整元数据', (
+      tester,
+    ) async {
+      const editedStatus = Status(
+        id: '88004',
+        mid: '88004',
+        textHtml: '测试导出快照卡片隐藏已编辑标签',
+        createdAt: '1734516000000',
+        source: '微博网页版',
+        region: '发布于 北京',
+        editCount: 1,
+        user: User(id: 'u4', name: '快照博主'),
+        retweeted: Status(
+          id: '88005',
+          mid: '88005',
+          textHtml: '被转发的原博同样被编辑过',
+          createdAt: '1734512400000',
+          source: '微博网页版',
+          region: '发布于 北京',
+          editCount: 1,
+          user: User(id: 'u5', name: '原博主'),
+        ),
+      );
+
+      await tester.pumpWidget(
+        wrapHost(
+          const SingleChildScrollView(
+            child: StatusCard(
+              status: editedStatus,
+              showActions: false,
+              detail: true,
+              frameless: true,
+              snapshot: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('已编辑'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('mambo-card-brand-mark')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('微博网页版'), findsOneWidget);
+      expect(find.textContaining('发布于 北京'), findsOneWidget);
+    });
+
+    testWidgets('普通详情态仍展示已编辑标签', (tester) async {
+      const editedStatus = Status(
+        id: '88006',
+        mid: '88006',
+        textHtml: '测试普通详情态展示已编辑标签',
+        createdAt: '1734516000000',
+        source: '微博网页版',
+        region: '发布于 北京',
+        editCount: 1,
+        user: User(id: 'u6', name: '详情博主'),
+        retweeted: Status(
+          id: '88007',
+          mid: '88007',
+          textHtml: '被转发的原博同样被编辑过',
+          createdAt: '1734512400000',
+          source: '微博网页版',
+          region: '发布于 北京',
+          editCount: 1,
+          user: User(id: 'u7', name: '原博主'),
+        ),
+      );
+
+      await tester.pumpWidget(
+        wrapHost(
+          const SingleChildScrollView(
+            child: StatusCard(
+              status: editedStatus,
+              showActions: false,
+              detail: true,
+              frameless: true,
+              snapshot: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('已编辑'), findsWidgets);
+      expect(find.byKey(const ValueKey('mambo-card-brand-mark')), findsNothing);
+    });
+
+    testWidgets('复制、分享、保存卡片优先走原生 RGBA 快速通道', (tester) async {
+      const status = Status(
+        id: '88008',
+        mid: '88008',
+        textHtml: '测试卡片复制、分享与保存的原生 RGBA 快速通道',
+        createdAt: '',
+        source: '',
+        user: User(id: 'u8', name: '快速通道博主'),
+      );
+
+      late BuildContext hostContext;
+      await tester.pumpWidget(
+        wrapHost(
+          Builder(
+            builder: (context) {
+              hostContext = context;
+              return const SingleChildScrollView(
+                child: StatusCard(status: status, detail: true),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final shareCalls = <MethodCall>[];
+      final mediaCalls = <MethodCall>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(const MethodChannel('hobo/share'), (
+        call,
+      ) async {
+        shareCalls.add(call);
+        if (call.method == 'copyRgbaImage' ||
+            call.method == 'shareRgbaImage') {
+          return true;
+        }
+        return null;
+      });
+      messenger.setMockMethodCallHandler(const MethodChannel('hobo/media'), (
+        call,
+      ) async {
+        mediaCalls.add(call);
+        if (call.method == 'saveRgbaImage') return 'content://media/1';
+        return null;
+      });
+
+      await tester.runAsync(() async {
+        await _pumpCardAction(
+          tester,
+          copyStatusCardImage(hostContext, status, detail: false),
+        );
+        await _pumpCardAction(
+          tester,
+          shareStatusCardImage(hostContext, status, detail: false),
+        );
+        await _pumpCardAction(
+          tester,
+          saveStatusCardImage(hostContext, status, detail: false),
+        );
+      });
+
+      final copyCall = shareCalls.firstWhere(
+        (call) => call.method == 'copyRgbaImage',
+      );
+      final copyArgs = copyCall.arguments as Map<Object?, Object?>;
+      final copyRgba = copyArgs['rgba']! as Uint8List;
+      final copyWidth = copyArgs['width']! as int;
+      final copyHeight = copyArgs['height']! as int;
+      expect(copyRgba, isNotEmpty);
+      expect(copyWidth, greaterThan(0));
+      expect(copyHeight, greaterThan(0));
+      expect(copyRgba.length, copyWidth * copyHeight * 4);
+      expect(copyArgs['quality'], 95);
+      expect(copyArgs['fileName'] as String, endsWith('.jpg'));
+      expect(copyArgs['fileName'] as String, contains(status.id));
+
+      final shareCall = shareCalls.firstWhere(
+        (call) => call.method == 'shareRgbaImage',
+      );
+      final shareArgs = shareCall.arguments as Map<Object?, Object?>;
+      final shareRgba = shareArgs['rgba']! as Uint8List;
+      final shareWidth = shareArgs['width']! as int;
+      final shareHeight = shareArgs['height']! as int;
+      expect(shareRgba, isNotEmpty);
+      expect(shareRgba.length, shareWidth * shareHeight * 4);
+      expect(shareArgs['quality'], 95);
+      expect(shareArgs['fileName'] as String, endsWith('.jpg'));
+
+      final saveCall = mediaCalls.firstWhere(
+        (call) => call.method == 'saveRgbaImage',
+      );
+      final saveArgs = saveCall.arguments as Map<Object?, Object?>;
+      final saveRgba = saveArgs['rgba']! as Uint8List;
+      final saveWidth = saveArgs['width']! as int;
+      final saveHeight = saveArgs['height']! as int;
+      expect(saveRgba, isNotEmpty);
+      expect(saveRgba.length, saveWidth * saveHeight * 4);
+      expect(saveArgs['name'] as String, endsWith('.jpg'));
+      expect(saveArgs['name'] as String, contains(status.id));
+    });
+
+    testWidgets('RGBA 通道未实现时复制、分享、保存回退为 PNG 字节通道', (tester) async {
+      const status = Status(
+        id: '88009',
+        mid: '88009',
+        textHtml: '测试卡片在 RGBA 通道未实现时的 PNG 回退',
+        createdAt: '',
+        source: '',
+        user: User(id: 'u9', name: '回退通道博主'),
+      );
+
+      late BuildContext hostContext;
+      await tester.pumpWidget(
+        wrapHost(
+          Builder(
+            builder: (context) {
+              hostContext = context;
+              return const SingleChildScrollView(
+                child: StatusCard(status: status, detail: true),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final shareCalls = <MethodCall>[];
+      final mediaCalls = <MethodCall>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(const MethodChannel('hobo/share'), (
+        call,
+      ) async {
+        shareCalls.add(call);
+        if (call.method == 'copyRgbaImage' ||
+            call.method == 'shareRgbaImage') {
+          throw MissingPluginException();
+        }
+        if (call.method == 'copyImage' || call.method == 'shareImage') {
+          return true;
+        }
+        return null;
+      });
+      messenger.setMockMethodCallHandler(const MethodChannel('hobo/media'), (
+        call,
+      ) async {
+        mediaCalls.add(call);
+        if (call.method == 'saveRgbaImage') {
+          throw MissingPluginException();
+        }
+        if (call.method == 'saveImage') return 'content://media/2';
+        return null;
+      });
+
+      await tester.runAsync(() async {
+        await _pumpCardAction(
+          tester,
+          copyStatusCardImage(hostContext, status, detail: false),
+        );
+        await _pumpCardAction(
+          tester,
+          shareStatusCardImage(hostContext, status, detail: false),
+        );
+        await _pumpCardAction(
+          tester,
+          saveStatusCardImage(hostContext, status, detail: false),
+        );
+      });
+
+      expect(
+        shareCalls.where((call) => call.method == 'copyRgbaImage'),
+        isNotEmpty,
+      );
+      final copyCall = shareCalls.firstWhere(
+        (call) => call.method == 'copyImage',
+      );
+      final copyArgs = copyCall.arguments as Map<Object?, Object?>;
+      final copyBytes = copyArgs['bytes']! as Uint8List;
+      expect(copyBytes.length, greaterThan(8));
+      expect(copyBytes.sublist(0, 4), [0x89, 0x50, 0x4E, 0x47]);
+      expect(copyArgs['fileName'] as String, endsWith('.png'));
+
+      final shareCall = shareCalls.firstWhere(
+        (call) => call.method == 'shareImage',
+      );
+      final shareArgs = shareCall.arguments as Map<Object?, Object?>;
+      final shareBytes = shareArgs['bytes']! as Uint8List;
+      expect(shareBytes.length, greaterThan(8));
+      expect(shareBytes.sublist(0, 4), [0x89, 0x50, 0x4E, 0x47]);
+      expect(shareArgs['fileName'] as String, endsWith('.png'));
+
+      final saveCall = mediaCalls.firstWhere(
+        (call) => call.method == 'saveImage',
+      );
+      final saveArgs = saveCall.arguments as Map<Object?, Object?>;
+      final saveBytes = saveArgs['bytes']! as Uint8List;
+      expect(saveBytes.length, greaterThan(8));
+      expect(saveBytes.sublist(0, 4), [0x89, 0x50, 0x4E, 0x47]);
+      expect(saveArgs['name'] as String, endsWith('.png'));
+    });
   });
+}
+
+/// 驱动离屏 OverlayEntry 的帧回调直至卡片操作完成，并转抛其异步错误。
+Future<void> _pumpCardAction(WidgetTester tester, Future<void> future) async {
+  var done = false;
+  Object? error;
+  StackTrace? stack;
+  future.then(
+    (_) => done = true,
+    onError: (Object e, StackTrace st) {
+      done = true;
+      error = e;
+      stack = st;
+    },
+  );
+  for (var i = 0; i < 40 && !done; i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 16));
+    tester.binding.scheduleFrame();
+    await tester.pump();
+  }
+  if (!done) {
+    fail('卡片离屏操作未在预期帧数内完成');
+  }
+  if (error != null) {
+    Error.throwWithStackTrace(error!, stack ?? StackTrace.current);
+  }
 }

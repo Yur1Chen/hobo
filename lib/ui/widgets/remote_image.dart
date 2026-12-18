@@ -7,6 +7,27 @@ import '../../data/image_aspect_cache.dart';
 import '../../data/image_disk_cache.dart';
 import '../../data/repo.dart';
 
+/// 离屏导出卡片时的渲染作用域：让子树里的 [RemoteImage] / 媒体块自动切到高清晰度重采样，
+/// 并放宽下采样宽度上限，避免导出卡片上的头像与配图发糊。
+class CardSnapshotScope extends InheritedWidget {
+  const CardSnapshotScope({
+    super.key,
+    required this.pixelRatio,
+    required super.child,
+  });
+
+  final double pixelRatio;
+
+  static CardSnapshotScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<CardSnapshotScope>();
+
+  static bool isSnapshot(BuildContext context) => maybeOf(context) != null;
+
+  @override
+  bool updateShouldNotify(CardSnapshotScope oldWidget) =>
+      pixelRatio != oldWidget.pixelRatio;
+}
+
 /// 微博的图片。附件域名（`attachment.api.weibo.com`）不带 cookie 直接 403，
 /// 所以给微博域名挂上当前会话的 cookie 与 UA。
 class RemoteImage extends StatelessWidget {
@@ -49,12 +70,26 @@ class RemoteImage extends StatelessWidget {
   Widget build(BuildContext context) {
     final placeholder = placeholderColor ??
         context.surfaceLevel.next.colorOf(context.colorScheme);
+    final snapshotScope = CardSnapshotScope.maybeOf(context);
+    final isSnapshot = snapshotScope != null;
     // 按实际显示尺寸解码：微博原图动辄几千像素，列表里全尺寸解码会把
-    // 模拟器/低端机的显存吃光。只在调用方给了明确宽度时下采样。
-    final dpr = MediaQuery.devicePixelRatioOf(context);
+    // 模拟器/低端机的显存吃光。导出卡片快照时按目标高清倍率放宽上限并启用高质量重采样。
+    final screenDpr = MediaQuery.devicePixelRatioOf(context);
+    final effectiveDpr = isSnapshot && snapshotScope.pixelRatio > screenDpr
+        ? snapshotScope.pixelRatio
+        : screenDpr;
+    final effectiveMaxCache = isSnapshot
+        ? (maxCacheWidth < 2048 ? 2048 : maxCacheWidth)
+        : maxCacheWidth;
     final cacheWidth = width == null || !width!.isFinite
         ? null
-        : (width! * dpr).round().clamp(64, maxCacheWidth);
+        : isSnapshot
+        ? (width! * effectiveDpr * 1.25)
+              .round()
+              .clamp(256, effectiveMaxCache)
+        : (width! * effectiveDpr).round().clamp(64, effectiveMaxCache);
+    final effectiveFilterQuality =
+        isSnapshot ? FilterQuality.high : filterQuality;
     Widget image;
     if (url.isEmpty) {
       image = _placeholder(placeholder);
@@ -70,7 +105,7 @@ class RemoteImage extends StatelessWidget {
         height: height,
         fit: fit,
         alignment: alignment,
-        filterQuality: filterQuality,
+        filterQuality: effectiveFilterQuality,
         gaplessPlayback: true,
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
           if (wasSynchronouslyLoaded || frame != null) {

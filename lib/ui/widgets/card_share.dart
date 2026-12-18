@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
@@ -10,28 +11,51 @@ import '../../data/card_sharer.dart';
 import '../../data/media_saver.dart';
 import '../../data/models.dart';
 import 'common.dart';
+import 'remote_image.dart';
 import 'status_card.dart';
 
-/// 根据卡片逻辑高度与设备像素比计算安全的截图倍率，防止超长卡片超出 GPU 纹理上限或 OOM。
+/// 根据卡片逻辑尺寸与设备像素比计算高清且安全的截图倍率：
+/// - 默认保底 3.5x（至多 4.0x），让导出卡片的文字与配图在主流高分屏与社交软件二次压缩后仍保持锐利；
+/// - 超长卡片按单边像素上限（默认 8192px）与总像素预算（默认 16MP）自动降档，防止超出 GPU 纹理上限或 OOM。
 double computeCardCapturePixelRatio(
   double logicalHeight,
   double devicePixelRatio, {
-  double maxPixelRatio = 3.0,
-  double maxOutputPixels = 4096.0,
+  double logicalWidth = 380.0,
+  double targetPixelRatio = 3.5,
+  double maxPixelRatio = 4.0,
+  double maxOutputPixels = 8192.0,
+  double maxTotalPixels = 16000000.0,
   double minPixelRatio = 0.25,
 }) {
   final raw = (devicePixelRatio.isFinite && devicePixelRatio > 0)
       ? devicePixelRatio
-      : 2.0;
-  final baseRatio = raw.clamp(1.0, maxPixelRatio).toDouble();
+      : targetPixelRatio;
+  var ratio = (raw < targetPixelRatio ? targetPixelRatio : raw)
+      .clamp(1.0, maxPixelRatio)
+      .toDouble();
   if (logicalHeight > 0 &&
       logicalHeight.isFinite &&
-      logicalHeight * baseRatio > maxOutputPixels) {
-    return (maxOutputPixels / logicalHeight)
-        .clamp(minPixelRatio, baseRatio)
+      logicalHeight * ratio > maxOutputPixels) {
+    ratio = (maxOutputPixels / logicalHeight)
+        .clamp(minPixelRatio, ratio)
         .toDouble();
   }
-  return baseRatio;
+  if (logicalWidth > 0 &&
+      logicalWidth.isFinite &&
+      logicalWidth * ratio > maxOutputPixels) {
+    ratio = (maxOutputPixels / logicalWidth)
+        .clamp(minPixelRatio, ratio)
+        .toDouble();
+  }
+  if (logicalWidth > 0 &&
+      logicalHeight > 0 &&
+      logicalWidth.isFinite &&
+      logicalHeight.isFinite &&
+      logicalWidth * logicalHeight * ratio * ratio > maxTotalPixels) {
+    final byArea = math.sqrt(maxTotalPixels / (logicalWidth * logicalHeight));
+    ratio = byArea.clamp(minPixelRatio, ratio).toDouble();
+  }
+  return ratio;
 }
 
 Future<void> _nextFrame() {
@@ -46,82 +70,146 @@ Future<void> _nextFrame() {
   );
 }
 
-Future<void> _precacheImagesInBoundary(GlobalKey boundaryKey) async {
+/// 仅对尚未同步解码完成的图片触发预加载；若全部已在首帧同步命中内存缓存，返回 false 以跳过多余帧等待。
+Future<bool> _precacheImagesInBoundary(GlobalKey boundaryKey) async {
   final root = boundaryKey.currentContext;
-  if (root == null) return;
+  if (root == null) return false;
   final pending = <Future<void>>[];
+
+  bool hasLoadedRawImage(Element element) {
+    var loaded = false;
+    void scan(Element child) {
+      if (loaded) return;
+      final widget = child.widget;
+      if (widget is RawImage && widget.image != null) {
+        loaded = true;
+        return;
+      }
+      child.visitChildElements(scan);
+    }
+
+    element.visitChildElements(scan);
+    return loaded;
+  }
 
   void collect(Element element) {
     final widget = element.widget;
     if (widget is Image) {
-      pending.add(
-        precacheImage(widget.image, element, onError: (_, _) {}),
-      );
+      if (!hasLoadedRawImage(element)) {
+        pending.add(
+          precacheImage(widget.image, element, onError: (_, _) {}),
+        );
+      }
+      return;
     }
     element.visitChildElements(collect);
   }
 
   root.visitChildElements(collect);
-  if (pending.isEmpty) return;
+  if (pending.isEmpty) return false;
   try {
     await Future.wait(pending).timeout(
-      const Duration(seconds: 4),
+      const Duration(milliseconds: 2500),
       onTimeout: () => const <void>[],
     );
   } on Object {
     // 单张图片预加载失败不应阻断整张卡片截图，交给 Image 的 errorBuilder 占位。
   }
+  return true;
 }
 
-/// 将微博卡片按当前主题与字号离屏渲染为纯净 PNG 字节（无底部操作栏、无落款水印）。
-///
-/// - [detail] 为 false 时与信息流一致（保留 8 行折叠与折叠转发链）；
-/// - [detail] 为 true 时展示完整正文（用于详情页分享）。
-Future<Uint8List> renderStatusCardPng(
+class _CapturedCard {
+  const _CapturedCard({
+    required this.image,
+    required this.rgba,
+    required this.width,
+    required this.height,
+  });
+
+  final ui.Image image;
+  final Uint8List rgba;
+  final int width;
+  final int height;
+
+  Future<Uint8List> toPng() async {
+    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (byteData == null) throw StateError('卡片渲染失败');
+    return byteData.buffer.asUint8List();
+  }
+
+  void dispose() => image.dispose();
+}
+
+Future<ui.Image> _captureBoundaryImage(
+  RenderRepaintBoundary boundary,
+  double dpr,
+) async {
+  final size = boundary.size;
+  final ratio = computeCardCapturePixelRatio(
+    size.height,
+    dpr,
+    logicalWidth: size.width,
+  );
+  try {
+    return await boundary.toImage(pixelRatio: ratio);
+  } on Object {
+    // 个别老旧 GPU 纹理上限为 4096px 时自动降档兜底重试一次。
+    final fallbackRatio = computeCardCapturePixelRatio(
+      size.height,
+      dpr,
+      logicalWidth: size.width,
+      maxPixelRatio: 3.0,
+      maxOutputPixels: 4096.0,
+      maxTotalPixels: 8000000.0,
+    );
+    if (fallbackRatio >= ratio - 1e-4) rethrow;
+    return boundary.toImage(pixelRatio: fallbackRatio);
+  }
+}
+
+Future<_CapturedCard> _captureStatusCard(
   BuildContext context,
   Status status, {
-  bool detail = false,
   double? cardWidth,
 }) async {
   final overlay = Overlay.of(context, rootOverlay: true);
   final mq = MediaQuery.of(context);
   final dpr = mq.devicePixelRatio;
-  final scheme = context.colorScheme;
-  final canvasBg = SurfaceLevel.page.colorOf(scheme);
   final resolvedCardWidth =
       (cardWidth != null && cardWidth.isFinite && cardWidth > 0)
       ? cardWidth
-      : (mq.size.width - 24).clamp(280.0, 420.0).toDouble();
-  const canvasPadding = 14.0;
-  final canvasWidth = resolvedCardWidth + canvasPadding * 2;
+      : mq.size.width.clamp(320.0, 420.0).toDouble();
+  final previewRatio = computeCardCapturePixelRatio(
+    0,
+    dpr,
+    logicalWidth: resolvedCardWidth,
+  );
   final boundaryKey = GlobalKey();
 
+  // 统一信息流与详情页导出样式：无灰色外衬底，贴边纯净卡片 + 永久精确时间头 + 右上角矢量标识。
   final entry = OverlayEntry(
     builder: (overlayContext) {
       return Positioned(
         left: -10000,
         top: 0,
-        width: canvasWidth,
+        width: resolvedCardWidth,
         child: IgnorePointer(
           child: MediaQuery(
-            data: mq,
+            data: mq.copyWith(devicePixelRatio: previewRatio),
             child: HeroMode(
               enabled: false,
-              child: SurfaceScope(
-                level: SurfaceLevel.page,
-                child: RepaintBoundary(
-                  key: boundaryKey,
-                  child: ColoredBox(
-                    color: canvasBg,
-                    child: Padding(
-                      padding: const EdgeInsets.all(canvasPadding),
-                      child: StatusCard(
-                        status: status,
-                        showActions: false,
-                        detail: detail,
-                        frameless: false,
-                        snapshot: true,
-                      ),
+              child: CardSnapshotScope(
+                pixelRatio: previewRatio,
+                child: SurfaceScope(
+                  level: SurfaceLevel.page,
+                  child: RepaintBoundary(
+                    key: boundaryKey,
+                    child: StatusCard(
+                      status: status,
+                      showActions: false,
+                      detail: true,
+                      frameless: true,
+                      snapshot: true,
                     ),
                   ),
                 ),
@@ -136,8 +224,10 @@ Future<Uint8List> renderStatusCardPng(
   overlay.insert(entry);
   try {
     await _nextFrame();
-    await _precacheImagesInBoundary(boundaryKey);
-    await _nextFrame();
+    final loadedAsync = await _precacheImagesInBoundary(boundaryKey);
+    if (loadedAsync) {
+      await _nextFrame();
+    }
 
     final boundary =
         boundaryKey.currentContext?.findRenderObject()
@@ -149,21 +239,50 @@ Future<Uint8List> renderStatusCardPng(
       await _nextFrame();
     }
 
-    final ratio = computeCardCapturePixelRatio(boundary.size.height, dpr);
-    final ui.Image image = await boundary.toImage(pixelRatio: ratio);
+    final ui.Image image = await _captureBoundaryImage(boundary, dpr);
     try {
       if (image.width <= 0 || image.height <= 0) {
         throw StateError('卡片渲染尺寸无效');
       }
-      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
-      if (byteData == null) throw StateError('卡片渲染失败');
-      return byteData.buffer.asUint8List();
-    } finally {
+      // 直接读取未压缩 RGBA8888 像素，避开 Dart/Skia 慢速 CPU PNG 压缩；
+      // 交由原生层 NEON JPEG 编码可提速 10-30 倍。
+      final rawData = await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      if (rawData == null) throw StateError('卡片渲染失败');
+      return _CapturedCard(
+        image: image,
+        rgba: rawData.buffer.asUint8List(
+          rawData.offsetInBytes,
+          rawData.lengthInBytes,
+        ),
+        width: image.width,
+        height: image.height,
+      );
+    } catch (_) {
       image.dispose();
+      rethrow;
     }
   } finally {
     entry.remove();
     entry.dispose();
+  }
+}
+
+/// 将微博卡片按当前主题与字号离屏渲染为纯净高清 PNG 字节（无灰色外衬底、无底部操作栏）。
+///
+/// [detail] 参数保留以兼容既有调用；导出卡片已统一采用完整元数据头部与展开排版。
+Future<Uint8List> renderStatusCardPng(
+  BuildContext context,
+  Status status, {
+  bool detail = false,
+  double? cardWidth,
+}) async {
+  final card = await _captureStatusCard(context, status, cardWidth: cardWidth);
+  try {
+    return await card.toPng();
+  } finally {
+    card.dispose();
   }
 }
 
@@ -193,11 +312,11 @@ Future<void> _runCardShareAction(
   required bool detail,
   required String actionErrorPrefix,
   required Future<void> Function(
-    Uint8List bytes,
-    String fileName,
+    _CapturedCard card,
+    String fileStem,
     BannerHostState? banner,
   )
-  onRendered,
+  onCaptured,
 }) async {
   if (!context.mounted) return;
   final banner = BannerHost.maybeOf(context);
@@ -212,12 +331,12 @@ Future<void> _runCardShareAction(
   _cardShareBusy = true;
   Timer? loadingTimer;
   try {
-    loadingTimer = Timer(const Duration(milliseconds: 220), () {
+    loadingTimer = Timer(const Duration(milliseconds: 300), () {
       _showCardBanner(banner, '正在生成卡片…');
     });
-    final Uint8List bytes;
+    final _CapturedCard card;
     try {
-      bytes = await renderStatusCardPng(context, status, detail: detail);
+      card = await _captureStatusCard(context, status);
     } on Object catch (e) {
       _showCardBanner(
         banner,
@@ -226,16 +345,18 @@ Future<void> _runCardShareAction(
       );
       return;
     }
-    final fileName =
-        'mambo_card_${status.id.isNotEmpty ? status.id : DateTime.now().millisecondsSinceEpoch}.png';
+    final fileStem =
+        'mambo_card_${status.id.isNotEmpty ? status.id : DateTime.now().millisecondsSinceEpoch}';
     try {
-      await onRendered(bytes, fileName, banner);
+      await onCaptured(card, fileStem, banner);
     } on Object catch (e) {
       _showCardBanner(
         banner,
         '$actionErrorPrefix：${_friendlyError(e)}',
         level: BannerLevel.error,
       );
+    } finally {
+      card.dispose();
     }
   } finally {
     loadingTimer?.cancel();
@@ -253,8 +374,21 @@ Future<void> copyStatusCardImage(
     status,
     detail: detail,
     actionErrorPrefix: '复制卡片失败',
-    onRendered: (bytes, fileName, banner) async {
-      final ok = await CardSharer.copyImage(bytes, fileName: fileName);
+    onCaptured: (card, fileStem, banner) async {
+      bool ok;
+      try {
+        ok = await CardSharer.copyRgbaImage(
+          card.rgba,
+          width: card.width,
+          height: card.height,
+          fileName: '$fileStem.jpg',
+        );
+      } on MissingPluginException {
+        ok = await CardSharer.copyImage(
+          await card.toPng(),
+          fileName: '$fileStem.png',
+        );
+      }
       if (ok) {
         _showCardBanner(banner, '卡片已复制到剪贴板', level: BannerLevel.success);
       } else {
@@ -274,8 +408,21 @@ Future<void> shareStatusCardImage(
     status,
     detail: detail,
     actionErrorPrefix: '分享卡片失败',
-    onRendered: (bytes, fileName, banner) async {
-      final ok = await CardSharer.shareImage(bytes, fileName: fileName);
+    onCaptured: (card, fileStem, banner) async {
+      bool ok;
+      try {
+        ok = await CardSharer.shareRgbaImage(
+          card.rgba,
+          width: card.width,
+          height: card.height,
+          fileName: '$fileStem.jpg',
+        );
+      } on MissingPluginException {
+        ok = await CardSharer.shareImage(
+          await card.toPng(),
+          fileName: '$fileStem.png',
+        );
+      }
       if (!ok) {
         _showCardBanner(banner, '唤起分享失败', level: BannerLevel.error);
       }
@@ -293,8 +440,20 @@ Future<void> saveStatusCardImage(
     status,
     detail: detail,
     actionErrorPrefix: '保存卡片失败',
-    onRendered: (bytes, fileName, banner) async {
-      await MediaSaver.saveImageBytes(bytes, name: fileName);
+    onCaptured: (card, fileStem, banner) async {
+      try {
+        await MediaSaver.saveRgbaImage(
+          card.rgba,
+          width: card.width,
+          height: card.height,
+          name: '$fileStem.jpg',
+        );
+      } on MissingPluginException {
+        await MediaSaver.saveImageBytes(
+          await card.toPng(),
+          name: '$fileStem.png',
+        );
+      }
       _showCardBanner(banner, '已保存卡片到相册', level: BannerLevel.success);
     },
   );

@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../data/font_scale.dart';
 import '../../data/html_text.dart';
+import '../../data/image_disk_cache.dart';
 import '../../data/links.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
@@ -229,16 +230,19 @@ class StatusCard extends StatelessWidget {
     final bodyLinkColor = scheme.primary.withValues(alpha: 0.82);
     final hPad = useFrameless ? 18.0 : 16.0;
     final cardFill = useFrameless
-        ? (selected
-              ? scheme.primaryContainer.withValues(alpha: 0.22)
-              : scheme.surface)
+        ? (snapshot
+              ? SurfaceLevel.card.colorOf(scheme)
+              : (selected
+                    ? scheme.primaryContainer.withValues(alpha: 0.22)
+                    : scheme.surface))
         : context.surfaceLevel.next.colorOf(scheme);
     final hideMediaWhileExpanding = detail && expandingText;
 
     final topChildren = <Widget>[
       _Header(
         status: status,
-        detail: detail,
+        detail: detail || snapshot,
+        snapshot: snapshot,
         silentRepost: isSilentLead,
         onUser: onUser,
         onEditHistory: onEditHistory,
@@ -324,7 +328,7 @@ class StatusCard extends StatelessWidget {
         if (status.voteInfo != null)
           VoteCard(vote: status.voteInfo!, onOpen: onOpenVote)
         else
-          _VoteTag(detail: detail, onTap: onOpenVote),
+          _VoteTag(detail: detail && !snapshot, onTap: onOpenVote),
       ],
     ];
 
@@ -334,9 +338,9 @@ class StatusCard extends StatelessWidget {
         Padding(
           padding: EdgeInsets.fromLTRB(
             hPad,
-            detail ? 10 : 15,
+            snapshot ? 18 : (detail ? 10 : 15),
             hPad,
-            hasRetweet || showActions ? 0 : 14,
+            hasRetweet || showActions ? 0 : (snapshot ? 18 : 14),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -359,6 +363,7 @@ class StatusCard extends StatelessWidget {
                   '${detail ? 'drt' : 'rt'}:${status.id}:${status.retweeted!.id}',
               promoted: promoteOrigin,
               detail: detail,
+              snapshot: snapshot,
               collapseOverflow: !detail,
               autoLoadFullText: !snapshot,
               showFullTextAction: !snapshot,
@@ -480,6 +485,7 @@ class _Header extends StatelessWidget {
     required this.status,
     required this.detail,
     required this.silentRepost,
+    this.snapshot = false,
     this.onUser,
     this.onEditHistory,
   });
@@ -487,6 +493,7 @@ class _Header extends StatelessWidget {
   final Status status;
   final bool detail;
   final bool silentRepost;
+  final bool snapshot;
   final ValueChanged<User>? onUser;
   final VoidCallback? onEditHistory;
 
@@ -497,7 +504,7 @@ class _Header extends StatelessWidget {
 
     // 列表态减法头部：单行展示「34px 头像 + 昵称」与右对齐「转发标记 · 相对时间」。
     // 精确时间、机型来源与 IP 属地下沉到详情页，避免每条顶部变成元数据仪表盘。
-    if (!detail) {
+    if (!detail && !snapshot) {
       final timeLabel = formatWeiboTime(status.createdAt);
       final metaStyle = AppTextStyle.caption1.of(context).copyWith(
         fontSize: 12,
@@ -613,7 +620,8 @@ class _Header extends StatelessWidget {
       return _withVisibilityAbove(headerRow);
     }
 
-    // 详情页保留完整元数据（精确时间、机型来源、IP 属地与编辑历史胶囊）。
+    // 详情页与导出卡片统一保留完整元数据（精确时间、机型来源、IP 属地）；
+    // 导出卡片隐藏静态图无意义的「已编辑」胶囊，改为右上角极简 Mambo 矢量标识。
     final exactTime = formatWeiboTimeExact(
       status.createdAt,
       alwaysShowDate: true,
@@ -623,11 +631,14 @@ class _Header extends StatelessWidget {
         : formatWeiboTime(status.createdAt);
     final meta = joinMeta([
       timeLabel,
+      if (snapshot && silentRepost) '转发',
       status.source,
       if (status.region.isNotEmpty) status.region,
     ]);
     final headerRow = Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: meta.isEmpty
+          ? CrossAxisAlignment.center
+          : CrossAxisAlignment.start,
       children: [
         Avatar(
           url: user?.avatar ?? '',
@@ -661,31 +672,44 @@ class _Header extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (status.isEdited)
+                  if (status.isEdited && !snapshot)
                     Padding(
                       padding: const EdgeInsets.only(left: 8),
                       child: _EditedTag(onTap: onEditHistory, compact: true),
                     ),
                 ],
               ),
-              const SizedBox(height: 3),
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: user == null ? null : () => onUser?.call(user),
-                child: Text(
-                  meta,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTextStyle.caption1.of(context).copyWith(
-                    fontSize: 12,
-                    height: 1.35,
-                    color: scheme.onSurfaceVariant,
+              if (meta.isNotEmpty) ...[
+                const SizedBox(height: 3),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: user == null ? null : () => onUser?.call(user),
+                  child: Text(
+                    meta,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyle.caption1.of(context).copyWith(
+                      fontSize: 12,
+                      height: 1.35,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
+        if (snapshot) ...[
+          const SizedBox(width: 10),
+          Padding(
+            padding: EdgeInsets.only(top: meta.isEmpty ? 0 : 2),
+            child: _MamboBrandMark(
+              key: const ValueKey('mambo-card-brand-mark'),
+              size: 22,
+              color: scheme.onSurface.withValues(alpha: 0.72),
+            ),
+          ),
+        ],
       ],
     );
     return _withVisibilityAbove(headerRow);
@@ -705,6 +729,106 @@ class _Header extends StatelessWidget {
       ],
     );
   }
+}
+
+/// 导出卡片右上角极简 Mambo 单色矢量标识（直接复刻 `mambo_android_monochrome.svg`，
+/// 无位图资源 IO，在任意高清倍率下边缘完全锐利）。
+class _MamboBrandMark extends StatelessWidget {
+  const _MamboBrandMark({
+    super.key,
+    required this.size,
+    required this.color,
+  });
+
+  final double size;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(painter: _MamboBrandMarkPainter(color)),
+    );
+  }
+}
+
+class _MamboBrandMarkPainter extends CustomPainter {
+  const _MamboBrandMarkPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // 原矢量有效区域约为 [162, 892] x [166, 830]，按统一比例居中绘制。
+    const contentSpan = 760.0;
+    final scale =
+        (size.width < size.height ? size.width : size.height) / contentSpan;
+    canvas.save();
+    canvas.translate(size.width / 2, size.height / 2);
+    canvas.scale(scale);
+    canvas.translate(-527.0, -498.0);
+
+    final fillPaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+
+    final lowerCard = Path()
+      ..moveTo(220, 486)
+      ..lineTo(343, 486)
+      ..lineTo(343, 603)
+      ..quadraticBezierTo(343, 687, 427, 687)
+      ..lineTo(534, 687)
+      ..lineTo(534, 772)
+      ..quadraticBezierTo(534, 830, 476, 830)
+      ..lineTo(220, 830)
+      ..quadraticBezierTo(162, 830, 162, 772)
+      ..lineTo(162, 544)
+      ..quadraticBezierTo(162, 486, 220, 486)
+      ..close();
+    canvas.drawPath(lowerCard, fillPaint);
+
+    final upperCard = RRect.fromLTRBR(
+      369,
+      317,
+      369 + 372,
+      317 + 344,
+      const Radius.circular(58),
+    );
+    canvas.drawRRect(upperCard, fillPaint);
+
+    final arcPaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 34
+      ..strokeCap = StrokeCap.round
+      ..isAntiAlias = true;
+
+    final innerArc = Path()
+      ..moveTo(692, 253)
+      ..arcToPoint(
+        const Offset(805, 366),
+        radius: const Radius.circular(120),
+        clockwise: true,
+      );
+    canvas.drawPath(innerArc, arcPaint);
+
+    final outerArc = Path()
+      ..moveTo(692, 183)
+      ..arcToPoint(
+        const Offset(875, 366),
+        radius: const Radius.circular(190),
+        clockwise: true,
+      );
+    canvas.drawPath(outerArc, arcPaint);
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_MamboBrandMarkPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
 
 /// 统一的轻量文字操作链接（「查看全文」「重新加载全文」等），
@@ -1714,16 +1838,21 @@ class _SinglePic extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isSnapshot = CardSnapshotScope.isSnapshot(context);
     final raw = pic.large.isNotEmpty ? pic.large : pic.thumb;
-    final url = sizedImageUrl(raw, 690);
+    final url = (isSnapshot &&
+            pic.large.isNotEmpty &&
+            ImageDiskCache.isCachedSync(pic.large))
+        ? pic.large
+        : sizedImageUrl(raw, 690);
     final isTallLong = pic.width > 0 && pic.height > pic.width * 3;
     Widget image = RemoteImage(
       url: url,
       width: width,
-      maxCacheWidth: isTallLong ? 480 : 1080,
+      maxCacheWidth: isTallLong ? (isSnapshot ? 1080 : 480) : 1080,
       fit: BoxFit.cover,
       alignment: pic.isLong ? Alignment.topCenter : Alignment.center,
-      filterQuality: FilterQuality.low,
+      filterQuality: isSnapshot ? FilterQuality.high : FilterQuality.low,
       placeholderColor: context.colorScheme.surfaceContainerHighest,
     );
     if (hero) {
@@ -1816,15 +1945,29 @@ class _PicTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final url = pic.thumb.isNotEmpty ? pic.thumb : pic.large;
+    final isSnapshot = CardSnapshotScope.isSnapshot(context);
+    String url;
+    if (isSnapshot && pic.large.isNotEmpty) {
+      if (ImageDiskCache.isCachedSync(pic.large)) {
+        url = pic.large;
+      } else {
+        final mid = sizedImageUrl(pic.large, 690);
+        url = ImageDiskCache.isCachedSync(mid)
+            ? mid
+            : (pic.thumb.isNotEmpty ? pic.thumb : pic.large);
+      }
+    } else {
+      url = pic.thumb.isNotEmpty ? pic.thumb : pic.large;
+    }
     final isTallLong = pic.width > 0 && pic.height > pic.width * 3;
     Widget image = RemoteImage(
       url: url,
       width: width,
       height: null,
-      maxCacheWidth: isTallLong ? 360 : 720,
+      maxCacheWidth: isTallLong ? (isSnapshot ? 720 : 360) : 720,
       fit: BoxFit.cover,
       alignment: pic.isLong ? Alignment.topCenter : Alignment.center,
+      filterQuality: isSnapshot ? FilterQuality.high : FilterQuality.low,
       placeholderColor: context.colorScheme.surfaceContainerHighest,
     );
     if (hero) {
@@ -2305,6 +2448,7 @@ class RetweetBlock extends StatefulWidget {
     this.heroScope,
     this.promoted = false,
     this.detail = false,
+    this.snapshot = false,
     this.collapseOverflow = false,
     this.autoLoadFullText = true,
     this.showFullTextAction = true,
@@ -2325,6 +2469,7 @@ class RetweetBlock extends StatefulWidget {
   final String? heroScope;
   final bool promoted;
   final bool detail;
+  final bool snapshot;
   final bool collapseOverflow;
   final bool autoLoadFullText;
   final bool showFullTextAction;
@@ -2506,7 +2651,7 @@ class _RetweetBlockState extends State<RetweetBlock> {
   }
 
   Widget? _buildTextToggle(BuildContext context, ColorScheme scheme) {
-    if (!widget.detail) return null;
+    if (!widget.detail || widget.snapshot) return null;
     if (_loading) return _mutedHint(context, '正在展开全文…');
     if (_loadFailed && isTruncatedWeiboHtml(_displayHtml)) {
       if (widget.status.id.isEmpty) {
@@ -2576,7 +2721,7 @@ class _RetweetBlockState extends State<RetweetBlock> {
             widget.horizontalPadding,
             11,
             widget.horizontalPadding,
-            12,
+            widget.snapshot ? 16 : 12,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -2603,7 +2748,7 @@ class _RetweetBlockState extends State<RetweetBlock> {
                         ),
                       ),
                     ),
-                    if (status.isEdited) ...[
+                    if (status.isEdited && !widget.snapshot) ...[
                       const SizedBox(width: 8),
                       _EditedTag(onTap: widget.onEditHistory, compact: true),
                     ],
@@ -2648,7 +2793,7 @@ class _RetweetBlockState extends State<RetweetBlock> {
         ),
       ),
     );
-    if (!widget.detail) return content;
+    if (!widget.detail || widget.snapshot) return content;
     return ArrivalHold(
       ready: !_loading,
       limit: const Duration(milliseconds: 400),

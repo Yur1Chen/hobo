@@ -138,6 +138,35 @@ class MediaSaver {
     return saved ?? '';
   }
 
+  /// 直接将原始 RGBA8888 像素交由原生端硬件加速编码为高画质 JPEG 并保存到系统相册。
+  static Future<String> saveRgbaImage(
+    Uint8List rgba, {
+    required int width,
+    required int height,
+    String? name,
+    int quality = 95,
+  }) async {
+    if (rgba.isEmpty || width <= 0 || height <= 0) {
+      throw ApiException('图片内容为空');
+    }
+    final raw = name?.trim() ?? '';
+    String fileName;
+    if (raw.isEmpty) {
+      fileName = 'mambo_card_${_nextStamp()}.jpg';
+    } else {
+      final ext = p.extension(raw).replaceFirst('.', '').toLowerCase();
+      fileName = (ext == 'jpg' || ext == 'jpeg') ? raw : '$raw.jpg';
+    }
+    final saved = await _channel.invokeMethod<String>('saveRgbaImage', {
+      'rgba': rgba,
+      'width': width,
+      'height': height,
+      'name': fileName,
+      'quality': quality,
+    });
+    return saved ?? '';
+  }
+
   /// 下载并缓存实况图附带的短视频到本地临时目录，用于看图页即时播放与相册封装。
   ///
   /// 微博实况播放页会 302 跳到签名 mov，个别情况下 `m.weibo.cn` Referer 会被拒或
