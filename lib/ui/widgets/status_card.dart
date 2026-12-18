@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
@@ -706,7 +708,6 @@ class _Header extends StatelessWidget {
             child: _MamboBrandMark(
               key: const ValueKey('mambo-card-brand-mark'),
               size: 22,
-              color: scheme.onSurface.withValues(alpha: 0.72),
             ),
           ),
         ],
@@ -731,32 +732,25 @@ class _Header extends StatelessWidget {
   }
 }
 
-/// 导出卡片右上角极简 Mambo 单色矢量标识（直接复刻 `mambo_android_monochrome.svg`，
-/// 无位图资源 IO，在任意高清倍率下边缘完全锐利）。
+/// 导出卡片右上角 Mambo 渐变矢量标识（复刻 `mambo_icon.svg` 的四段品牌渐变，
+/// 与应用图标同色；无位图资源 IO，在任意高清倍率下边缘完全锐利）。
 class _MamboBrandMark extends StatelessWidget {
-  const _MamboBrandMark({
-    super.key,
-    required this.size,
-    required this.color,
-  });
+  const _MamboBrandMark({super.key, required this.size});
 
   final double size;
-  final Color color;
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
       width: size,
       height: size,
-      child: CustomPaint(painter: _MamboBrandMarkPainter(color)),
+      child: const CustomPaint(painter: _MamboBrandMarkPainter()),
     );
   }
 }
 
 class _MamboBrandMarkPainter extends CustomPainter {
-  const _MamboBrandMarkPainter(this.color);
-
-  final Color color;
+  const _MamboBrandMarkPainter();
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -769,26 +763,13 @@ class _MamboBrandMarkPainter extends CustomPainter {
     canvas.scale(scale);
     canvas.translate(-527.0, -498.0);
 
-    final fillPaint = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill
-      ..isAntiAlias = true;
-
-    final lowerCard = Path()
-      ..moveTo(220, 486)
-      ..lineTo(343, 486)
-      ..lineTo(343, 603)
-      ..quadraticBezierTo(343, 687, 427, 687)
-      ..lineTo(534, 687)
-      ..lineTo(534, 772)
-      ..quadraticBezierTo(534, 830, 476, 830)
-      ..lineTo(220, 830)
-      ..quadraticBezierTo(162, 830, 162, 772)
-      ..lineTo(162, 544)
-      ..quadraticBezierTo(162, 486, 220, 486)
-      ..close();
-    canvas.drawPath(lowerCard, fillPaint);
-
+    final lowerCard = RRect.fromLTRBR(
+      162,
+      486,
+      162 + 372,
+      486 + 344,
+      const Radius.circular(58),
+    );
     final upperCard = RRect.fromLTRBR(
       369,
       317,
@@ -796,14 +777,54 @@ class _MamboBrandMarkPainter extends CustomPainter {
       317 + 344,
       const Radius.circular(58),
     );
-    canvas.drawRRect(upperCard, fillPaint);
+
+    final lowerFill = Paint()
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true
+      ..shader = ui.Gradient.linear(
+        const Offset(162, 830),
+        const Offset(534, 486),
+        const [Color(0xFFF21A31), Color(0xFFFA3534), Color(0xFFFC4435)],
+        const [0.0, 0.55, 1.0],
+      );
+    canvas.drawRRect(lowerCard, lowerFill);
+
+    final upperFill = Paint()
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true
+      ..shader = ui.Gradient.linear(
+        const Offset(369, 661),
+        const Offset(741, 317),
+        const [Color(0xFFFF3D5A), Color(0xFFFF4C72), Color(0xFFFF6699)],
+        const [0.0, 0.55, 1.0],
+      );
+    canvas.drawRRect(upperCard, upperFill);
+
+    final overlapFill = Paint()
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true
+      ..shader = ui.Gradient.linear(
+        const Offset(369, 661),
+        const Offset(534, 486),
+        const [Color(0xFFFF866B), Color(0xFFFFA95F), Color(0xFFFFD15C)],
+        const [0.0, 0.5, 1.0],
+      );
+    canvas.save();
+    canvas.clipRRect(lowerCard);
+    canvas.drawRRect(upperCard, overlapFill);
+    canvas.restore();
 
     final arcPaint = Paint()
-      ..color = color
       ..style = PaintingStyle.stroke
       ..strokeWidth = 34
       ..strokeCap = StrokeCap.round
-      ..isAntiAlias = true;
+      ..isAntiAlias = true
+      ..shader = ui.Gradient.linear(
+        const Offset(685, 373),
+        const Offset(875, 185),
+        const [Color(0xFFFA3346), Color(0xFFFF4A6B), Color(0xFFFF6392)],
+        const [0.0, 0.55, 1.0],
+      );
 
     final innerArc = Path()
       ..moveTo(692, 253)
@@ -827,8 +848,7 @@ class _MamboBrandMarkPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_MamboBrandMarkPainter oldDelegate) =>
-      oldDelegate.color != color;
+  bool shouldRepaint(_MamboBrandMarkPainter oldDelegate) => false;
 }
 
 /// 统一的轻量文字操作链接（「查看全文」「重新加载全文」等），
