@@ -258,7 +258,7 @@ Future<_CapturedCard> _captureStatusCard(
       // 直接读取未压缩 RGBA8888 像素，避开 Dart/Skia 慢速 CPU PNG 压缩；
       // 交由原生层 JPEG 编码，避免在 Dart 侧做 PNG 压缩。
       final rawData = await image.toByteData(
-        format: ui.ImageByteFormat.rawRgba,
+        format: ui.ImageByteFormat.rawStraightRgba,
       );
       if (rawData == null) throw StateError('卡片渲染失败');
       return _CapturedCard(
